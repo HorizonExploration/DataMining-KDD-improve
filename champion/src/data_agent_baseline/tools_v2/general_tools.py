@@ -330,6 +330,13 @@ def get_model_config():
 def _model_profile(model_name):
     profile_name = os.environ.get('MODEL_API_PROFILE', 'openai')
     if profile_name == 'openai':
+        # The ECNU gateway rejects a single request mixing strict and ordinary tools.
+        # Preserve the rest of the provider profile and local argument validation.
+        if model_name in {'ecnu-max', 'ecnu-plus'}:
+            from dataclasses import replace
+            from pydantic_ai.profiles.openai import openai_model_profile
+            return replace(openai_model_profile(model_name),
+                           openai_supports_strict_tool_definition=False)
         return None
     if profile_name == 'deepseek':
         from pydantic_ai.providers.deepseek import DeepSeekProvider

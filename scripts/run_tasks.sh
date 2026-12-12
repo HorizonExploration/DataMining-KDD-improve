@@ -2,10 +2,12 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 DRY_RUN=0
+REFINE=0
 FAST=0
 RESUME_FROM=''
 while [[ "$#" -gt 0 ]]; do
     case "$1" in
+        --refine) REFINE=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         --fast) FAST=1; shift ;;
         --resume)
@@ -14,6 +16,14 @@ while [[ "$#" -gt 0 ]]; do
         *) break ;;
     esac
 done
+if [[ "$REFINE" == 1 ]]; then
+    if [[ "$#" != 1 || "${1:-}" != '--all' ]]; then
+        echo '--refine 仅用于 --all 全量评测' >&2
+        exit 2
+    fi
+    export KDD_RUN_TIMEOUT="${KDD_RUN_TIMEOUT:-24h}"
+    export PYTHONUNBUFFERED=1
+fi
 # 配置文件优先于终端变量；缺失的字段沿用终端设置或 env.sh 默认值。
 export KDD_ENV_FILE="${KDD_ENV_FILE:-$KDD_ROOT/.env}"
 if [[ -f "$KDD_ENV_FILE" ]]; then
@@ -88,34 +98,37 @@ if [[ ! -f "$KDD_ROOT/data/input60.complete.json" ]]; then
     echo '固定 60 题输入尚未准备完成，请先运行 prepare_assets.py data。' >&2
     exit 1
 fi
-CHECK_TASK_ARGS=()
 if [[ "${1:-}" == '--all' && "$#" == 1 ]]; then
+    set --
     RUN_PREFIX=baseline
     DEFAULT_TIMEOUT=8h
 elif [[ "$#" == 1 && "$1" =~ ^task_[0-9]+(,task_[0-9]+)*$ ]]; then
     IFS=',' read -r -a CHECK_TASK_ARGS <<< "$1"
-    declare -A task_seen=()
-    for task in "${CHECK_TASK_ARGS[@]}"; do
+    task_list="$1"
+    set -- "${CHECK_TASK_ARGS[@]}"
+    task_seen=','
+    for task in "$@"; do
         [[ -d "$INPUT_DIR/$task" ]] || { echo "公开输入中不存在 $task" >&2; exit 2; }
-        [[ -z "${task_seen[$task]:-}" ]] || { echo "重复题号 $task" >&2; exit 2; }
-        task_seen[$task]=1
+        [[ "$task_seen" != *",$task,"* ]] || { echo "重复题号 $task" >&2; exit 2; }
+        task_seen+="$task,"
     done
-    RUN_PREFIX="smoke_$1"
+    RUN_PREFIX="smoke_$task_list"
     DEFAULT_TIMEOUT=30m
-    if [[ "${#CHECK_TASK_ARGS[@]}" -gt 1 ]]; then
+    if [[ "$#" -gt 1 ]]; then
         RUN_PREFIX=subset
         DEFAULT_TIMEOUT=2h
     fi
 else
-    echo '用法：bash scripts/run_tasks.sh [--dry-run] [--fast] [--resume 实验目录] task_题号[,task_题号...] 或 --all' >&2
+    echo '用法：bash scripts/run_tasks.sh [--dry-run] [--refine] [--fast] [--resume 实验目录] task_题号[,task_题号...] 或 --all' >&2
     exit 2
 fi
 if [[ "$DRY_RUN" == 1 ]]; then
-    KDD_FAST_PREVIEW="$FAST" KDD_RESUME_PREVIEW="$RESUME_FROM" python - "${CHECK_TASK_ARGS[@]}" <<'PY'
+    KDD_REFINE_PREVIEW="$REFINE" KDD_FAST_PREVIEW="$FAST" KDD_RESUME_PREVIEW="$RESUME_FROM" python - "$@" <<'PY'
 import json, os, sys
 from pathlib import Path
 tasks = sys.argv[1:] or json.loads((Path(os.environ['KDD_ROOT']) / 'data/public_reference_tasks.json').read_text())['task_ids']
 print(json.dumps({
+    'refine': os.environ['KDD_REFINE_PREVIEW'] == '1',
     'dry_run': True, 'task_count': len(tasks), 'tasks': tasks,
     'model': os.environ['MODEL_NAME'], 'video_model': os.environ.get('MODEL_VIDEO_NAME', ''), 'api_url': os.environ['MODEL_API_URL'],
     'api_key_configured': bool(os.environ.get('MODEL_API_KEY')),
@@ -147,7 +160,7 @@ export TEMP_DIR="$RUN_DIR/temp"
 mkdir -p "$OUTPUT_DIR" "$TEMP_DIR"
 cd "$KDD_ROOT/champion"
 {
-    date -Is
+    python -c 'from datetime import datetime; print(datetime.now().astimezone().isoformat(timespec="seconds"))'
     git rev-parse HEAD
     python --version
     uv --version
@@ -161,15 +174,16 @@ cd "$KDD_ROOT/champion"
         "${MODEL_HTTP_TIMEOUT:-300}" "${MODEL_HTTP_CONNECT_TIMEOUT:-5}" "${MODEL_HTTP_429_RETRIES:-5}"
     printf 'KDD_DOC_CACHE_MODE=%s\nKDD_DOC_CACHE_DIR=%s\nFAST=%s\nRESUME_FROM=%s\n' \
         "$KDD_DOC_CACHE_MODE" "$KDD_DOC_CACHE_DIR" "$FAST" "$RESUME_FROM"
+    printf 'REFINE=%s\n' "$REFINE"
     printf 'RUN_TIMEOUT=%s\n' "${KDD_RUN_TIMEOUT:-$DEFAULT_TIMEOUT}"
 } > "$RUN_DIR/versions.txt"
 tar --exclude='__pycache__' -czf "$RUN_DIR/source.tar.gz" -C "$KDD_ROOT" \
     champion/src champion/pyproject.toml champion/uv.lock champion/uv.toml scripts
-RESUME_ARGS=()
 if [[ -n "$RESUME_FROM" ]]; then
-    RESUME_ARGS=(--resume "$RESUME_FROM")
+    PENDING_TASKS="$(python "$KDD_ROOT/scripts/prepare_run.py" --resume "$RESUME_FROM" "$@")"
+else
+    PENDING_TASKS="$(python "$KDD_ROOT/scripts/prepare_run.py" "$@")"
 fi
-PENDING_TASKS="$(python "$KDD_ROOT/scripts/prepare_run.py" "${RESUME_ARGS[@]}" "${CHECK_TASK_ARGS[@]}")"
 export KDD_RUN_IDENTITY="$(python -c 'import json,os; from pathlib import Path; print(json.loads((Path(os.environ["RUN_DIR"])/"run_manifest.json").read_text())["identity_sha256"])')"
 echo "实验目录：$RUN_DIR"
 set +e
@@ -181,11 +195,26 @@ else
     echo '所选任务均有匹配且校验通过的成功预测，无需再次调用模型。' | tee "$RUN_DIR/console.log"
     STATUS=0
 fi
-python "$KDD_ROOT/scripts/check_run_outputs.py" "${CHECK_TASK_ARGS[@]}"
+python "$KDD_ROOT/scripts/check_run_outputs.py" "$@"
 OUTPUT_STATUS=$?
 if [[ "$STATUS" == 0 && "$OUTPUT_STATUS" != 0 ]]; then
     STATUS=$OUTPUT_STATUS
 fi
 set -e
 printf '%s\n' "$STATUS" > "$RUN_DIR/exit-code.txt"
+if [[ "$REFINE" == 1 ]]; then
+    if [[ "$STATUS" != 0 ]]; then
+        echo "推理或完整性检查未通过。下方按 60 题计分，缺失或无凭据的预测计零。" >&2
+        echo "续跑时使用 --resume $RUN_DIR --refine --all" >&2
+    fi
+    COMPARE_STATUS=0
+    python "$KDD_ROOT/scripts/benchmark_replay.py" --compare-only "$RUN_DIR/comparison" "$RUN_DIR" || COMPARE_STATUS=$?
+    if [[ "$STATUS" == 0 ]]; then
+        STATUS=$COMPARE_STATUS
+    fi
+    [[ -f "$RUN_DIR/comparison/summary.json" ]] || exit "$STATUS"
+    echo "评分汇总 $RUN_DIR/comparison/summary.json"
+    echo "逐题对照 $RUN_DIR/comparison/scores.csv"
+    echo "优化预测 $RUN_DIR/comparison/single/predictions"
+fi
 exit "$STATUS"
