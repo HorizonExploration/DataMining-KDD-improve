@@ -208,7 +208,7 @@ def build_plan_agent(
         配置好 instructions (+ 可选 explore_data 工具) 的 ``pydantic_ai.Agent``.
     """
     if use_tool:
-        explore_fn = build_explore_tool(task_dir)
+        explore_fn = build_explore_tool(task_dir, solver=False)
         return Agent(
             model=model,
             instructions=PLAN_AGENT_INSTRUCTION,

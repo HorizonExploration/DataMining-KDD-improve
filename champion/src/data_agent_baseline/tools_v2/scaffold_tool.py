@@ -24,6 +24,7 @@ import json
 from pathlib import Path
 
 from tools_v2.datasource_runtime import build_datasource_state
+from tools_v2.quality_config import feature_enabled
 
 
 # ---------------------------------------------------------------------------
@@ -122,14 +123,23 @@ def _render_scaffold(task_dir: Path, question: str) -> str:
         "",
         "",
         "## 保存预测结果",
-        "pred_df = result  # TODO: 替换为最终结果 DataFrame",
+    ]
+    if feature_enabled("projection"):
+        lines.extend([
+            "from tools_v2.output_finalize import finalize_prediction_for_task as _finalize_prediction_for_task",
+            "query_result = result  # 中间查询结果",
+            "pred_df = _finalize_prediction_for_task(query_result, Path('.').resolve())  # 仅在明确映射下执行最终投影",
+        ])
+    else:
+        lines.append("pred_df = result  # TODO: 替换为最终结果 DataFrame")
+    lines.extend([
         "if pred_df is None:",
         "    # 查询尚未实现: 首次执行/未填 SQL 时走这里, 不写 prediction.csv, 也不报错.",
         "    print('[solver] 查询尚未实现 (result is None): 请在 \"## 进行查询\" 段补全 SQL 后再运行; 本次未写出 prediction.csv')",
         "else:",
         "    pred_df.to_csv(output_base / 'prediction.csv', index=False)  # don't change",
         "",
-    ]
+    ])
     return "\n".join(lines)
 
 

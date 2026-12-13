@@ -121,10 +121,13 @@ def _post_process_output(text: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _inspect_prediction(pred_path: Path, head: int) -> str:
-    """回读 prediction.csv, 输出 shape / 列名 / 各列非空数 / 前 head 行.
+_NULL_CONVENTIONS = frozenset({"", "null", "NULL", "None", "none", "NaN", "nan"})
 
-    读取失败显式报出, 不静默(自检失败本身就是要让 agent 知道的信号).
+
+def _inspect_prediction(pred_path: Path, head: int) -> str:
+    """回读 prediction.csv, 保留原文文本表示并独立诊断空值与可解析数值.
+
+    不改变 prediction.csv 字节; 保留前导零(如 00123) 与合法文本 'NA' 原貌.
     """
     if not pred_path.exists():
         return (
@@ -132,7 +135,7 @@ def _inspect_prediction(pred_path: Path, head: int) -> str:
             "请确认 pred_df 已正确赋值并走到 to_csv 分支."
         )
     try:
-        df = pd.read_csv(pred_path)
+        df = pd.read_csv(pred_path, dtype=str, keep_default_na=False)
     except Exception as e:  # noqa: BLE001
         return f"[run_solver] 自检失败: 无法读取 prediction.csv: {e}"
 
@@ -140,16 +143,24 @@ def _inspect_prediction(pred_path: Path, head: int) -> str:
     lines = [
         f"[run_solver] OK  prediction.csv: rows={n_rows}, cols={n_cols}",
         f"  columns ({n_cols}): {', '.join(map(str, df.columns))}",
-        "  各列非空数 / 总行数:",
+        "  各列非空数(按空值约定) / 总行数 (附文本NA与可解析数值统计):",
     ]
     for col in df.columns:
-        non_null = int(df[col].notna().sum())
-        lines.append(f"    - {col}: {non_null}/{n_rows}")
+        series = df[col].astype(str)
+        stripped = series.str.strip()
+        is_null_conv = stripped.isin(_NULL_CONVENTIONS)
+        non_null = int((~is_null_conv).sum())
+        literal_na = int((stripped == "NA").sum())
+        num_parsed = int(pd.to_numeric(series.where(~is_null_conv, None), errors="coerce").notna().sum())
+        extra = [f"numeric={num_parsed}"]
+        if literal_na:
+            extra.append(f"literal_NA={literal_na}")
+        lines.append(f"    - {col}: {non_null}/{n_rows} ({', '.join(extra)})")
     h = max(0, head)
     if h:
-        lines.append(f"  前 {min(h, n_rows)} 行:")
+        lines.append(f"  前 {min(h, n_rows)} 行 (原文保留):")
         for idx, row in df.head(h).iterrows():
-            cells = {c: (None if pd.isna(v) else v) for c, v in row.items()}
+            cells = {c: ("<EMPTY>" if v == "" else v) for c, v in row.items()}
             lines.append(f"    row {idx}: {cells}")
     return "\n".join(lines)
 

@@ -1,11 +1,15 @@
 """Check selected task outputs without reading gold answers."""
 import argparse
+import io
 import json
 import os
+import sys
 from pathlib import Path
 
 import pandas as pd
-import hashlib
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'champion/src/data_agent_baseline'))
+from tools_v2.run_state import read_verified_prediction
 
 parser = argparse.ArgumentParser()
 parser.add_argument('tasks', nargs='*')
@@ -19,14 +23,13 @@ for task in tasks:
     result = {'task_id': task, 'valid': False}
     path = run / 'predictions' / task / 'prediction.csv'
     try:
-        frame = pd.read_csv(path)
         identity = os.environ.get('KDD_RUN_IDENTITY')
         if identity:
-            receipt = json.loads((path.parent / 'completion.json').read_text())
-            with path.open('rb') as source:
-                checksum = hashlib.file_digest(source, 'sha256').hexdigest()
-            if receipt.get('success') is not True or receipt.get('run_identity') != identity or receipt.get('prediction_sha256') != checksum:
-                raise ValueError('任务成功标记不匹配')
+            verified = read_verified_prediction(
+                path.parent, identity, require_validation=bool(os.environ.get('KDD_QUALITY_FEATURES')))
+            frame = pd.read_csv(io.BytesIO(verified.files['prediction.csv']))
+        else:
+            frame = pd.read_csv(path)
         result.update(valid=True, rows=len(frame), columns=frame.columns.tolist())
     except Exception as error:
         result['error'] = type(error).__name__

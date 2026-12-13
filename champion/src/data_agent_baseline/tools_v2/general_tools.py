@@ -5,6 +5,7 @@ import grp
 import sys
 import contextvars
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from loguru import logger
 
@@ -26,6 +27,7 @@ def set_log_task_id(task_id: str) -> None:
     _current_task_id.set(task_id)
 
 
+from openai import AsyncOpenAI
 from pydantic_ai.models import create_async_http_client
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings
 from pydantic_ai.providers.openai import OpenAIProvider
@@ -327,9 +329,16 @@ def get_model_config():
     }
 
 
-def _model_profile(model_name):
+def _model_profile(model_name, base_url=''):
     profile_name = os.environ.get('MODEL_API_PROFILE', 'openai')
     if profile_name == 'openai':
+        # The ECNU gateway rejects a single request mixing strict and ordinary tools.
+        # Preserve the rest of the provider profile and local argument validation.
+        if (base_url and urlsplit(base_url).hostname == 'chat.ecnu.edu.cn') or model_name in {'ecnu-max', 'ecnu-plus'}:
+            from dataclasses import replace
+            from pydantic_ai.profiles.openai import openai_model_profile
+            return replace(openai_model_profile(model_name),
+                           openai_supports_strict_tool_definition=False)
         return None
     if profile_name == 'deepseek':
         from pydantic_ai.providers.deepseek import DeepSeekProvider
@@ -349,44 +358,28 @@ def _solver_settings():
 
 
 def build_model():
+    return build_openai_model()[1]
+
+
+def build_openai_model(*, settings=None):
     config = get_model_config()
-    _env_provider = OpenAIProvider(
+    client = AsyncOpenAI(
         base_url=config["base_url"],
         api_key=config["api_key"],
         http_client=_build_http_client(),
+        max_retries=0,
     )
-    model_auto = OpenAIChatModel(
-        model_name=config["model_name"],
-        provider=_env_provider,
-        profile=_model_profile(config['model_name']),
-        settings=_solver_settings(),
-    )
-    return model_auto
-
-
-def build_openai_model():
-    config = get_model_config()
-    provider = OpenAIProvider(
-        base_url=config["base_url"],
-        api_key=config["api_key"],
-        http_client=_build_http_client(),
-    )
+    provider = OpenAIProvider(openai_client=client)
     model = OpenAIChatModel(
         model_name=config["model_name"],
         provider=provider,
-        profile=_model_profile(config['model_name']),
-        settings=_solver_settings(),
+        profile=_model_profile(config['model_name'], config['base_url']),
+        settings=_solver_settings() if settings is None else settings,
     )
     return provider, model
 
 
 def build_model_nothink():
-    config = get_model_config()
-    _env_provider = OpenAIProvider(
-        base_url=config["base_url"],
-        api_key=config["api_key"],
-        http_client=_build_http_client(),
-    )
     thinking_format = os.environ.get('MODEL_THINKING_FORMAT', 'legacy')
     if thinking_format == 'legacy':
         settings = OpenAIChatModelSettings(extra_body={
@@ -399,13 +392,7 @@ def build_model_nothink():
         settings = OpenAIChatModelSettings()
     else:
         raise ValueError('MODEL_THINKING_FORMAT must be legacy/ecnu/deepseek/none')
-    model_nothink = OpenAIChatModel(
-        model_name=config["model_name"],
-        provider=_env_provider,
-        settings=settings,
-        profile=_model_profile(config['model_name']),
-    )
-    return model_nothink
+    return build_openai_model(settings=settings)[1]
 
 
 if __name__ == '__main__':

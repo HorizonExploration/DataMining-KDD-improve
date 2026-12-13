@@ -2,7 +2,7 @@
 .env
 .env.*
 !.env.example
-!.env.deepseek.example
+!archive/configs/.env.deepseek.example
 *.pem
 *.key
 
@@ -13,7 +13,8 @@
 /runs/*
 !/runs/shared_public60_20261026/
 /runs/shared_public60_20261026/logs/*.tar.gz
-/tools/
+/tools/*
+!/tools/agent_collaboration/
 /champion/asr_models/
 **/.venv/
 **/venv/
@@ -28,6 +29,7 @@ htmlcov/
 
 # Local deployment records, original course materials, and snapshots
 /.local/
+/.agent-workspace/
 /docs/*.json
 /docs/*.txt
 /docs/*.patch

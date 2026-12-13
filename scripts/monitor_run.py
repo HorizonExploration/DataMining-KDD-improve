@@ -5,7 +5,10 @@ from collections import Counter
 from datetime import datetime
 from zoneinfo import ZoneInfo
 root=Path(__file__).resolve().parents[1];run=Path(sys.argv[1]).resolve()
-ids=json.loads((root/'data/public_reference_tasks.json').read_text())['task_ids']
+manifest = run / 'run_manifest.json'
+ids = json.loads(manifest.read_text()).get('tasks') if manifest.exists() else None
+if not ids:
+ ids=json.loads((root/'data/public_reference_tasks.json').read_text())['task_ids']
 session=json.loads((run/'current_session.json').read_text()) if (run/'current_session.json').exists() else {}
 if (run/'console.log').exists():
  with (run/'console.log').open('rb') as console:
@@ -41,7 +44,7 @@ if (run/'exit-code.txt').exists() and session.get('finished_at'):
 try:elapsed=(elapsed_until-datetime.fromisoformat(stamp)).total_seconds()
 except ValueError:elapsed=None
 resume=json.loads((run/'resume.json').read_text()) if (run/'resume.json').exists() else {}
-report={'reused_successful':len(resume.get('reused_tasks',[])),'updated_at':now.isoformat(),'run_dir':str(run),'expected':60,'attempted':len(attempted),'successful':len(receipts),'prediction_files':sum((run/'predictions'/t/'prediction.csv').is_file() for t in ids),'current_task':started[-1] if started else None,'active_tasks':list(dict.fromkeys(t for t in started if t not in attempted)),'successful_tasks':receipts,'finished_without_success':[t for t in attempted if t not in receipts],'elapsed_minutes':round(elapsed/60,1) if elapsed else None,'responses':len(metrics),'http_status':dict(status),'provider_usage':dict(usage),'last_progress':lines[-1][-350:] if lines else None,'ended':(run/'exit-code.txt').is_file()}
+report={'reused_successful':len(resume.get('reused_tasks',[])),'updated_at':now.isoformat(),'run_dir':str(run),'expected':len(ids),'attempted':len(attempted),'successful':len(receipts),'prediction_files':sum((run/'predictions'/t/'prediction.csv').is_file() for t in ids),'current_task':started[-1] if started else None,'active_tasks':list(dict.fromkeys(t for t in started if t not in attempted)),'successful_tasks':receipts,'finished_without_success':[t for t in attempted if t not in receipts],'elapsed_minutes':round(elapsed/60,1) if elapsed else None,'responses':len(metrics),'http_status':dict(status),'provider_usage':dict(usage),'last_progress':lines[-1][-350:] if lines else None,'ended':(run/'exit-code.txt').is_file()}
 if report['ended']:report['exit_code']=(run/'exit-code.txt').read_text().strip()
 
 current_metrics=[]

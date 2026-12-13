@@ -53,6 +53,22 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([x['model'] for x in requests], ['ecnu-max', 'ecnu-max'])
         self.assertTrue(all(x['extra_body'] == {'thinking': {'type': 'disabled'}} for x in requests))
 
+    async def test_ecnu_serializes_mixed_tools_without_strict_flags(self):
+        from pydantic_ai.tools import ToolDefinition
+        with patch.dict(os.environ, MODEL_API_PROFILE='openai'):
+            self.assertIsNone(general_tools._model_profile('gpt-4o'))
+            for task in ('task_video', 'task_text'):
+                general_tools.set_log_task_id(task)
+                model = general_tools.build_model()
+                try:
+                    tools = [model._map_tool_definition(
+                        ToolDefinition(name=f'tool_{i}', strict=flag), {})
+                        for i, flag in enumerate((True, False))]
+                    self.assertEqual([t['function']['name'] for t in tools], ['tool_0', 'tool_1'])
+                    self.assertFalse(any('strict' in t['function'] for t in tools))
+                finally:
+                    await model.client.close()
+
     async def test_unset_video_model_preserves_legacy_single_model_mode(self):
         general_tools.set_log_task_id('task_video')
         with patch.dict(os.environ, MODEL_VIDEO_NAME=''):

@@ -67,6 +67,7 @@ class RequestLimitTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(model.profile.openai_chat_thinking_field, 'reasoning_content')
                 self.assertEqual(model.profile.openai_chat_send_back_thinking_parts, 'field')
                 solver = general_tools.build_model()
+                self.assertEqual(solver.client.max_retries, 0)
                 self.assertEqual(solver.settings['extra_body'], {'thinking': {'type': 'disabled'}})
         finally:
             await asyncio.gather(*(c.aclose() for c in clients))
@@ -205,6 +206,144 @@ class RequestLimitTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(asyncio.CancelledError):
                     await pending
                 self.assertEqual((await asyncio.wait_for(client.get('https://example.test'), 1)).text, 'OK')
+
+    async def test_t3_shared_concurrent_stage_budget_and_retry_accounting(self):
+        from tools_v2 import speed_runtime
+        model_http.configure_stage_budget(4, pinned=True)
+        speed_runtime._budget = speed_runtime.RequestBudget(4)
+        self.addCleanup(model_http.reset_stage_budget)
+
+        calls = 0
+
+        async def async_handle(request):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return httpx.Response(429, headers={'Retry-After': '0'})
+            return httpx.Response(200, json={'model': 'm', 'usage': {'total_tokens': 5}})
+
+        def sync_handle(request):
+            return httpx.Response(200, json={'model': 'm-sync', 'usage': {'total_tokens': 3}})
+
+        async with model_http.limit_http_client(speed_runtime.limit_async_client(
+            httpx.AsyncClient(transport=httpx.MockTransport(async_handle))
+        )) as a_client:
+            with speed_runtime.limit_sync_client(httpx.Client(transport=httpx.MockTransport(sync_handle))) as s_client:
+                with model_http.model_stage('solver'):
+                    # 1st async GET triggers 429 retry (2 physical HTTP attempts), plus 1 sync video attempt = 3
+                    r1 = await a_client.get('https://offline.test')
+                    self.assertEqual(r1.status_code, 200)
+                with model_http.model_stage('video_preprocess'):
+                    r2 = await asyncio.to_thread(s_client.get, 'https://offline.test')
+                    self.assertEqual(r2.status_code, 200)
+                with model_http.model_stage('repair'):
+                    # 4th physical HTTP attempt succeeds; 5th MUST raise BudgetExhaustedError
+                    r3 = await a_client.get('https://offline.test')
+                    self.assertEqual(r3.status_code, 200)
+                    with self.assertRaises(model_http.BudgetExhaustedError):
+                        await a_client.get('https://offline.test')
+
+        snap = model_http.get_stage_budget().snapshot()
+        self.assertEqual(snap['total_http_attempts'], 4)
+        self.assertEqual(snap['http_retries'], 1)
+        self.assertTrue(snap['exhausted'])
+        self.assertEqual(snap['by_stage']['solver'], 2)
+        self.assertEqual(snap['by_stage']['video_preprocess'], 1)
+        self.assertEqual(snap['by_stage']['repair'], 1)
+
+    def test_video_retry_releases_capacity_and_stops_on_auth_failure(self):
+        from tools_v2 import speed_runtime
+        budget = model_http.configure_stage_budget(2, pinned=True)
+        self.addCleanup(model_http.reset_stage_budget)
+        slots = speed_runtime.RequestBudget(1)
+
+        def respond(request):
+            if budget.total_http_attempts == 1:
+                raise httpx.ConnectError('offline', request=request)
+            return httpx.Response(401)
+
+        def wait(delay):
+            self.assertEqual(slots.active, 0)
+            self.assertEqual(delay, 3)
+
+        with patch.object(speed_runtime, '_budget', slots), patch.object(speed_runtime.time, 'sleep', wait):
+            with speed_runtime.limit_sync_client(httpx.Client(transport=httpx.MockTransport(respond))) as client:
+                self.assertEqual(client.get('https://offline.test').status_code, 401)
+        self.assertEqual((budget.total_http_attempts, budget.http_retries, slots.active), (2, 1, 0))
+
+    async def test_iter4_transient_transport_error_backoff_and_bounds(self):
+        model_http.configure_stage_budget(20, pinned=True)
+        self.addCleanup(model_http.reset_stage_budget)
+
+        # 1. Recover after transient ConnectError + ReadTimeout with backoff sleeps
+        sleeps = []
+        calls = 0
+
+        async def fake_sleep(delay):
+            self.assertFalse(model_http._semaphore().locked())
+            sleeps.append(delay)
+
+        async def recover_handle(request):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise httpx.ConnectError('All connection attempts failed', request=request)
+            if calls == 2:
+                raise httpx.ReadTimeout('read timed out', request=request)
+            return httpx.Response(200, json={'model': 'qwen4', 'usage': {'total_tokens': 1}})
+
+        with patch.dict(os.environ, MODEL_MAX_CONCURRENCY='1', MODEL_HTTP_TRANSPORT_RETRIES='3'), patch.object(model_http, '_sleep', fake_sleep):
+            async with limit_http_client(httpx.AsyncClient(transport=httpx.MockTransport(recover_handle))) as client:
+                with model_http.model_stage('solver'):
+                    resp = await client.get('https://offline.test/recover')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(calls, 3)
+        self.assertEqual(sleeps, [3.0, 6.0])
+        snap = model_http.get_stage_budget().snapshot()
+        self.assertEqual(snap['total_http_attempts'], 3)
+        self.assertEqual(snap['http_retries'], 2)
+
+        # 2. Persistent ConnectError stops after MODEL_HTTP_TRANSPORT_RETRIES
+        model_http.configure_stage_budget(20, pinned=True)
+        persist_calls = 0
+        persist_sleeps = []
+
+        async def persist_sleep(delay):
+            persist_sleeps.append(delay)
+
+        async def persist_handle(request):
+            nonlocal persist_calls
+            persist_calls += 1
+            raise httpx.ConnectError('still down', request=request)
+
+        with patch.dict(os.environ, MODEL_HTTP_TRANSPORT_RETRIES='2'), patch.object(model_http, '_sleep', persist_sleep):
+            async with limit_http_client(httpx.AsyncClient(transport=httpx.MockTransport(persist_handle))) as client:
+                with self.assertRaises(httpx.ConnectError):
+                    await client.get('https://offline.test/fail')
+        self.assertEqual(persist_calls, 3)
+        self.assertEqual(persist_sleeps, [3.0, 6.0])
+
+        # 3. Auth/schema errors (400/401/403) and BudgetExhaustedError are NEVER retried
+        for code in (400, 401, 403):
+            model_http.configure_stage_budget(10, pinned=True)
+            err_calls = 0
+
+            async def err_handle(request, _code=code):
+                nonlocal err_calls
+                err_calls += 1
+                return httpx.Response(_code, json={'error': 'non-retryable'})
+
+            async with limit_http_client(httpx.AsyncClient(transport=httpx.MockTransport(err_handle))) as client:
+                r = await client.get(f'https://offline.test/status_{code}')
+                self.assertEqual(r.status_code, code)
+            self.assertEqual(err_calls, 1)
+
+        model_http.configure_stage_budget(1, pinned=True)
+        async with limit_http_client(httpx.AsyncClient(transport=httpx.MockTransport(recover_handle))) as client:
+            with patch.dict(os.environ, MODEL_HTTP_TRANSPORT_RETRIES='3'):
+                calls = 0
+                with self.assertRaises(model_http.BudgetExhaustedError):
+                    await client.get('https://offline.test/budget_exhaust')
 
 
 if __name__ == '__main__':

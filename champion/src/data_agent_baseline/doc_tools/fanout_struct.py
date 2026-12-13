@@ -1532,6 +1532,9 @@ class StructResult:
     # 逐 record 来源行号: {record_id: {section_id(str): src_line}}. worker 输出的 __src_line
     # 列被 assemble_wide 剥进这里, 不进 columns/rows/DB. 供后处理把可疑 cell 映射回 doc 原文.
     provenance: dict[str, dict[str, str]] = field(default_factory=dict)
+    col_to_section: dict[str, str] = field(default_factory=dict)
+    doc_sha256: str = ""
+    provenance_schema_version: int = 1
     # planner / section worker 的逐次 LLM 原始返回 + 校验结果 (含失败重试前的版本).
     # 体积大, 不进 result.json 缓存, 由 doc_prepare 单独落 <stem>.fanout_allmsg.json.
     trace: list[dict] = field(default_factory=list)
@@ -1551,6 +1554,9 @@ class StructResult:
             "plan": self.plan,
             "normalize_stats": self.normalize_stats,
             "provenance": self.provenance,
+            "col_to_section": self.col_to_section,
+            "doc_sha256": self.doc_sha256,
+            "provenance_schema_version": self.provenance_schema_version,
         }
 
 
@@ -1651,6 +1657,15 @@ async def structurize_doc(
                 f" errors={st['errors']}" if st["errors"] else "",
             )
 
+    import hashlib as _hashlib
+    col_to_section: dict[str, str] = {}
+    for sec in plan.get("sections", []):
+        sid = str(sec.get("id", ""))
+        for c in sec.get("columns", []):
+            if c != "record_id" and c not in col_to_section:
+                col_to_section[str(c)] = sid
+    doc_sha256 = _hashlib.sha256(doc_path.read_bytes()).hexdigest()
+
     return StructResult(
         table_name=tbl,
         primary_key=["record_id"],
@@ -1663,5 +1678,8 @@ async def structurize_doc(
         plan=plan,
         normalize_stats=norm_stats,
         provenance=provenance,
+        col_to_section=col_to_section,
+        doc_sha256=doc_sha256,
+        provenance_schema_version=1,
         trace=trace,
     )

@@ -27,6 +27,7 @@ import json
 import re
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -388,7 +389,7 @@ def _run_explore(
 # ---------------------------------------------------------------------------
 
 
-def build_explore_tool(task_dir: Path):
+def build_explore_tool(task_dir: Path, *, solver: bool = True):
     """构造一个绑定到 ``task_dir`` 的 ``explore_data`` 函数, 可直接传给 ``Tool(...)``.
 
     用法 (在 ``solver_agent.py``)::
@@ -399,6 +400,12 @@ def build_explore_tool(task_dir: Path):
         agent = create_deep_agent(..., tools=[Tool(explore_data, takes_ctx=False)])
     """
     task_dir = Path(task_dir).resolve()
+
+    from tools_v2.quality_config import feature_enabled
+
+    track_progress = solver and feature_enabled('logic')
+    queries = Counter()
+    lock = threading.Lock()
 
     def explore_data(
         sql: str,
@@ -422,7 +429,17 @@ def build_explore_tool(task_dir: Path):
             人类可读的字符串, 含列名 / 截断提示 / 各行 JSON.
             出错时以 ``[error] ...`` / ``[sql error] ...`` 开头.
         """
-        return _run_explore(task_dir, sql, limit=limit, max_cell_chars=max_cell_chars)
+        result = _run_explore(task_dir, sql, limit=limit, max_cell_chars=max_cell_chars)
+        if track_progress and re.match(r'(?i)^\s*(select|with)\b', sql):
+            template = re.sub(r"'(?:''|[^'])*'|\b\d+(?:\.\d+)?\b", '?', sql)
+            template = ' '.join(template.casefold().split())
+            with lock:
+                queries[template] += 1
+                count = queries[template]
+            if count >= 4:
+                return (f'同类查询已执行 {count} 次。请合并为一次批量查询，'
+                        '用 edit_solver 写入通用逻辑并立即 run_solver 验证，避免逐值枚举。\n' + result)
+        return result
 
     return explore_data
 

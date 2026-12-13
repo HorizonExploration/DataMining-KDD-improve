@@ -170,7 +170,7 @@ def frames_to_hiccup(
     """
     paths = [Path(p) for p in frame_paths]
     if client is None:
-        client = OpenAI(base_url=BASE_URL, api_key=API_KEY,
+        client = OpenAI(base_url=BASE_URL, api_key=API_KEY, max_retries=0,
                         http_client=limit_sync_client(httpx.Client(timeout=300)))
 
     def _one(p: Path) -> tuple[str, str]:

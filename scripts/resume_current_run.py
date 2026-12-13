@@ -17,7 +17,9 @@ from dotenv import dotenv_values
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'champion/src/data_agent_baseline'))
 from tools_v2.artifact_cache import atomic_json, digest_json, file_digest
+from tools_v2.quality_config import resolve_quality_settings
 from tools_v2.run_state import run_identity, valid_csv
+from tools_v2.runtime_config import MANAGED_CONFIG_KEYS, build_config_preview, resolve_run_timeout, resolve_runtime_env
 
 
 def now():
@@ -51,9 +53,10 @@ def import_equivalent_trial(trial, run, identity, fingerprint, reused, history):
         raise ValueError('Pilot source fingerprint differs')
     if old['endpoint_sha256'] != identity['endpoint_sha256'] or old['asr_weights'] != identity['asr_weights']:
         raise ValueError('Pilot endpoint/ASR differs')
-    for key in ('MODEL_API_PROFILE', 'MODEL_THINKING_FORMAT', 'MODEL_SOLVER_THINKING', 'ASR_BACKEND'):
+    for key in ('MODEL_API_PROFILE', 'MODEL_THINKING_FORMAT', 'MODEL_SOLVER_THINKING', 'ASR_BACKEND',
+                'KDD_QUALITY_FEATURES', 'KDD_REPAIR_LIMIT', 'KDD_QUALITY_POLICY_VERSION'):
         if old['configuration'].get(key) != identity['configuration'].get(key):
-            raise ValueError('Pilot inference settings differ')
+            raise ValueError('Pilot inference or quality settings differ')
     for task in manifest['tasks']:
         if task in reused:
             continue
@@ -88,7 +91,18 @@ def main():
                         help='Record an explicit change of MAX_PARALLEL only; preserve verified predictions')
     parser.add_argument('--reviewed-routing-change', type=Path)
     parser.add_argument('--import-trial', type=Path)
+    parser.add_argument('--dry-run', action='store_true', help='Preview effective resume config without launching API calls')
     args = parser.parse_args()
+    try:
+        resolved = resolve_runtime_env(ROOT, os.environ)
+    except ValueError as err:
+        raise SystemExit(str(err))
+    for key in MANAGED_CONFIG_KEYS:
+        os.environ[key] = resolved[key]
+    if args.dry_run:
+        preview = build_config_preview(resolved, root=ROOT)
+        print(json.dumps({'dry_run': True, 'run_dir': str(args.run), **preview}, ensure_ascii=False, indent=2))
+        return 0
     run = args.run.resolve()
     if run.parent != ROOT / 'runs' or not (run / 'run_manifest.json').is_file():
         raise SystemExit('Choose an existing experiment directly under runs')
@@ -106,11 +120,12 @@ def main():
             continue
         if any(a.endswith(b'zz_agent_v2.py') for a in argv):
             raise SystemExit('An Agent process is already running; refusing duplicate requests')
-    for key, value in dotenv_values(os.environ.get('KDD_ENV_FILE', ROOT / '.env')).items():
-        if value is not None and key.isupper():
-            os.environ[key] = value
     if not os.environ.get('MODEL_API_KEY'):
         raise SystemExit('MODEL_API_KEY is not configured')
+    try:
+        resolve_quality_settings(os.environ)
+    except ValueError as err:
+        raise SystemExit(str(err))
     identity = run_identity(ROOT)
     manifest = json.loads((run / 'run_manifest.json').read_text())
     fingerprint = digest_json(identity)
@@ -224,8 +239,9 @@ def main():
     print(f'实验目录：{run}\n已校验复用 {len(reused)} 题，待执行 {len(pending)} 题。', flush=True)
     result_code = 0
     if pending:
+        run_timeout = resolve_run_timeout(os.environ.get('KDD_RUN_TIMEOUT'), default='24h')
         child = subprocess.Popen([
-            'timeout', os.environ.get('KDD_RUN_TIMEOUT', '24h'), sys.executable,
+            'timeout', run_timeout, sys.executable,
             'src/data_agent_baseline/zz_agent_v2.py', '--only-tasks', ','.join(pending),
             '--max-parallel', os.environ.get('MAX_PARALLEL', '6'),
         ], cwd=ROOT / 'champion', env=os.environ.copy(), stdout=subprocess.PIPE,

@@ -144,6 +144,7 @@ class SyncStream(httpx.SyncByteStream):
 
 
 def limit_async_client(client):
+    from tools_v2.model_http import _current_stage_ctx, _current_task_id, _http_budget_charged_ctx, get_stage_budget
     original = client.send
 
     async def send(request, *, stream=False, **kwargs):
@@ -151,6 +152,12 @@ def limit_async_client(client):
         await budget.acquire_async()
         handed_off = False
         try:
+            if not _http_budget_charged_ctx.get():
+                get_stage_budget().consume_or_raise(
+                    stage=_current_stage_ctx.get(),
+                    is_retry=False,
+                    task_id=_current_task_id(),
+                )
             response = await original(request, stream=stream, **kwargs)
             budget.note_response(response.status_code)
             if stream and not response.is_closed:
@@ -166,27 +173,42 @@ def limit_async_client(client):
 
 
 def limit_sync_client(client):
-    from tools_v2.model_http import _record_request
+    from tools_v2 import model_http
     original = client.send
 
     def send(request, *, stream=False, **kwargs):
         budget = request_budget()
-        queued_at = time.monotonic()
-        budget.acquire()
-        started = time.monotonic()
-        handed_off = False
-        try:
-            response = original(request, stream=stream, **kwargs)
-            budget.note_response(response.status_code)
-            _record_request(response, attempt=0, elapsed=time.monotonic() - started,
-                            queue_wait=started - queued_at, stream=stream)
-            if stream and not response.is_closed:
-                response.stream = SyncStream(response.stream, budget)
-                handed_off = True
-            return response
-        finally:
-            if not handed_off:
-                budget.release()
+        policy = model_http.RetryPolicy()
+        while True:
+            queued_at = time.monotonic()
+            budget.acquire()
+            started = time.monotonic()
+            handed_off = False
+            try:
+                model_http.get_stage_budget().consume_or_raise(
+                    stage=model_http._current_stage_ctx.get(), is_retry=policy.attempt > 0,
+                    task_id=model_http._current_task_id(),
+                )
+                response = original(request, stream=stream, **kwargs)
+            except model_http._TRANSIENT_TRANSPORT_ERRORS as exc:
+                delay = policy.transport_delay(exc)
+                if delay is None:
+                    raise
+            else:
+                budget.note_response(response.status_code)
+                model_http._record_request(response, attempt=policy.attempt, elapsed=time.monotonic() - started,
+                                           queue_wait=started - queued_at, stream=stream)
+                delay = policy.response_delay(response)
+                if delay is None:
+                    if stream and not response.is_closed:
+                        response.stream = SyncStream(response.stream, budget)
+                        handed_off = True
+                    return response
+                response.close()
+            finally:
+                if not handed_off:
+                    budget.release()
+            time.sleep(delay)
 
     client.send = send
     return client

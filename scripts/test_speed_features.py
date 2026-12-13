@@ -171,7 +171,8 @@ class SpeedTests(unittest.IsolatedAsyncioTestCase):
         assets = self.root / 'guard_assets'
         (assets / 'data').mkdir(parents=True)
         (assets / 'data/public_reference_tasks.json').write_text(json.dumps({'task_ids': ['task_44']}))
-        environment = dict(os.environ, KDD_ROOT=str(assets), RUN_DIR=str(run), KDD_RUN_IDENTITY='fixture')
+        environment = dict(os.environ, KDD_ROOT=str(assets), RUN_DIR=str(run), KDD_RUN_IDENTITY='fixture',
+                           KDD_QUALITY_FEATURES='')
 
         def check():
             return subprocess.run([sys.executable, str(ROOT / 'scripts/check_run_outputs.py'), 'task_44'],
@@ -180,6 +181,9 @@ class SpeedTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(check(), 1)
         self.assertTrue(write_completion(output, 'fixture'))
         self.assertEqual(check(), 0)
+        environment['KDD_QUALITY_FEATURES'] = 'projection'
+        self.assertEqual(check(), 1)
+        environment['KDD_QUALITY_FEATURES'] = ''
         prediction.write_text('value\nchanged\n')
         self.assertEqual(check(), 1)
 

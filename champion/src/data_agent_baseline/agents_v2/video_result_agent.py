@@ -116,6 +116,357 @@ class Decision(BaseModel):
 
 
 @dataclass
+class VideoEvidenceBundle:
+    """Structured video evidence bundle separating role, frames, divergence, and DB alignment (S3-01)."""
+
+    role: str = "unknown"  # rules_only | displayed_data | mixed | unknown
+    source_frames: list[str] = field(default_factory=list)
+    timestamps: list[str] = field(default_factory=list)
+    observed_values: list[list[str]] = field(default_factory=list)
+    target_columns: list[str] = field(default_factory=list)
+    metric_definition: str = ""
+    candidate_divergence: dict[str, Any] = field(default_factory=dict)
+    coverage_scope: str = "unknown"  # complete | partial_sample | threshold_only | unknown
+    db_alignment_checked: dict[str, Any] = field(default_factory=dict)
+    distractor_notes: str = ""
+    reason: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "role": self.role,
+            "source_frames": list(self.source_frames),
+            "timestamps": list(self.timestamps),
+            "observed_values": list(self.observed_values),
+            "target_columns": list(self.target_columns),
+            "metric_definition": self.metric_definition,
+            "candidate_divergence": dict(self.candidate_divergence),
+            "coverage_scope": self.coverage_scope,
+            "db_alignment_checked": dict(self.db_alignment_checked),
+            "distractor_notes": self.distractor_notes,
+            "reason": self.reason,
+        }
+
+
+def build_video_evidence_bundle(
+    agg: "VideoResultResult",
+    rounds: list["VideoResultResult"] | None = None,
+    *,
+    timestamps: list[str] | None = None,
+    metric_definition: str = "",
+    db_alignment: dict[str, Any] | None = None,
+) -> VideoEvidenceBundle:
+    """Build VideoEvidenceBundle without letting majority vote alone claim complete coverage."""
+    from collections import Counter
+
+    oks = rounds or [agg]
+    dec_counts = dict(Counter(r.decision for r in oks))
+    row_variants = sorted({len(r.claimed_values or []) for r in oks})
+    has_divergence = (
+        len(dec_counts) > 1
+        or len({bool(r.has_displayed_answer) for r in oks}) > 1
+        or len(row_variants) > 1
+    )
+    divergence = {
+        "has_divergence": has_divergence,
+        "rounds_total": len(oks),
+        "decision_counts": dec_counts,
+        "row_count_variants": row_variants,
+    }
+
+    text_hint = f"{agg.reason} {agg.distractor_notes}".lower()
+    if not agg.has_displayed_answer:
+        if agg.decision == "RECOMPUTE" or any(tok in text_hint for tok in ("规则", "阈值", "口径", "config", "rule", "threshold")):
+            role = "rules_only"
+        else:
+            role = "unknown"
+    elif agg.decision == "ADOPT_AND_VERIFY" or has_divergence:
+        role = "mixed"
+    else:
+        role = "displayed_data"
+
+    align = dict(db_alignment or {})
+    entity_ok = bool(align.get("entity_aligned", False))
+    time_ok = bool(align.get("time_aligned", False))
+    unit_ok = bool(align.get("unit_aligned", False))
+    scope_verified = bool(align.get("sample_scope_verified", False))
+    coverage_complete_flag = bool(align.get("coverage_complete", False))
+
+    # Majority vote NEVER suffices on its own to assert complete coverage.
+    if role == "rules_only":
+        coverage_scope = "threshold_only"
+    elif scope_verified and coverage_complete_flag:
+        coverage_scope = "complete"
+    elif any(tok in text_hint for tok in ("部分", "抽样", "缺页", "重叠", "partial", "sample", "missing", "overlap")):
+        coverage_scope = "partial_sample"
+    else:
+        coverage_scope = "unknown"
+
+    allow_full_db_replacement = bool(entity_ok and time_ok and unit_ok and scope_verified)
+    db_alignment_checked = {
+        "entity_aligned": entity_ok,
+        "time_aligned": time_ok,
+        "unit_aligned": unit_ok,
+        "sample_scope_verified": scope_verified,
+        "allow_full_db_replacement": allow_full_db_replacement,
+    }
+
+    return VideoEvidenceBundle(
+        role=role,
+        source_frames=list(agg.source_frames or []),
+        timestamps=list(timestamps or []),
+        observed_values=list(agg.claimed_values or []),
+        target_columns=list(agg.target_columns or []),
+        metric_definition=metric_definition or agg.reason,
+        candidate_divergence=divergence,
+        coverage_scope=coverage_scope,
+        db_alignment_checked=db_alignment_checked,
+        distractor_notes=agg.distractor_notes,
+        reason=agg.reason,
+    )
+
+
+def save_video_evidence(log_dir: Path, bundle: VideoEvidenceBundle, task_identity: str = "") -> Path:
+    """Persist VideoEvidenceBundle into temp/logs/<task>/evidence.json."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from tools_v2.artifact_cache import atomic_json
+
+    ev_path = log_dir / "evidence.json"
+    existing: dict[str, Any] = {}
+    if ev_path.is_file():
+        try:
+            existing = json.loads(ev_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            existing = {}
+    existing.update({
+        "task_identity": task_identity,
+        "updated_at": datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(),
+        "video_evidence": bundle.to_dict(),
+    })
+    atomic_json(ev_path, existing)
+    return ev_path
+
+
+def render_video_evidence_constraint(bundle: VideoEvidenceBundle) -> str:
+    """Render structured VideoEvidenceBundle constraints for Solver agent_instruction (R2.3)."""
+    if bundle is None:
+        return ''
+    align = bundle.db_alignment_checked or {}
+    div = bundle.candidate_divergence or {}
+    lines = ['\n\n## 视频证据角色与样本范围约束 (video)']
+    lines.append(
+        f"- 角色: `{bundle.role}` | 覆盖范围: `{bundle.coverage_scope}` | "
+        f"allow_full_db_replacement={bool(align.get('allow_full_db_replacement', False))}"
+    )
+    if bundle.source_frames:
+        lines.append(f"- 来源帧: {bundle.source_frames}")
+    if div.get('has_divergence'):
+        lines.append(f"- 投票存在候选分歧: {div.get('decision_counts')} (行数变体={div.get('row_count_variants')})")
+    if bundle.role == 'rules_only':
+        lines.append('- 约束: 视频仅提供筛选/口径规则，禁止跳过计算直接抄视频写出答案；必须回结构化表计算。')
+    elif bundle.role in ('displayed_data', 'mixed') and not align.get('allow_full_db_replacement', False):
+        lines.append(
+            f"- 约束: 视频展示了样本/面板观察值 (行数={len(bundle.observed_values or [])})，但未证明与全库等价；"
+            '禁止未经实体/时间/单位/样本范围核对就擅自用整库查询结果替代视频样本。'
+        )
+    elif bundle.role == 'unknown':
+        lines.append('- 约束: 视频角色与范围尚不明确 (unknown)，请结合画面与知识严格核对口径。')
+    return '\n'.join(lines) + '\n'
+
+
+def _extract_video_time_windows(text: str) -> set[str]:
+    import re
+    wins: set[str] = set()
+    if not text:
+        return wins
+    for m in re.finditer(r'(?<!\d)(20\d{2})(?!\d)', text):
+        wins.add(m.group(1))
+    for m in re.finditer(r'(?:近|过去)?\s*(\d+)\s*年|(?<!\d)(\d+)[-\s]?years?', text, re.I):
+        num = m.group(1) or m.group(2)
+        if num:
+            wins.add(f'{num}Y')
+    for m in re.finditer(r'(?<![A-Za-z])Q([1-4])(?![A-Za-z0-9])', text, re.I):
+        wins.add(f'Q{m.group(1)}')
+    return wins
+
+
+def _extract_non_numeric_entities(rows: list[list[str]]) -> set[str]:
+    import re
+    ents: set[str] = set()
+    nulls = {'', 'null', 'none', 'nan', 'na', 'unknown'}
+    for row in rows:
+        for cell in row:
+            val = str(cell).strip()
+            low = val.lower()
+            if not val or low in nulls:
+                continue
+            if re.fullmatch(r'-?\d+(?:\.\d+)?%?', val):
+                continue
+            ents.add(low)
+    return ents
+
+
+def validate_video_scope_constraint(
+    bundle_dict: dict[str, Any] | None,
+    pred_path: Path | None,
+    *,
+    source_kind: str = '',
+    solver_code: str = '',
+    contract: Any = None,
+    question: str = '',
+) -> list[dict[str, Any]]:
+    """Enforce multi-dimensional VideoEvidenceBundle scope, entity, time, and granularity constraints (R2.3, T7)."""
+    import re
+
+    if not bundle_dict:
+        return []
+    role = str(bundle_dict.get('role', 'unknown'))
+    coverage_scope = str(bundle_dict.get('coverage_scope', 'unknown'))
+    align = bundle_dict.get('db_alignment_checked') or {}
+    allow_replace = bool(align.get('allow_full_db_replacement', False))
+    observed_vals = bundle_dict.get('observed_values') or []
+
+    pred_rows: list[list[str]] = []
+    n_pred = None
+    if pred_path is not None and pred_path.is_file():
+        import csv
+        try:
+            with pred_path.open(encoding='utf-8-sig', newline='') as f:
+                reader = csv.reader(f)
+                _ = next(reader, None)
+                pred_rows = list(reader)
+                n_pred = len(pred_rows)
+        except (OSError, UnicodeError, csv.Error):
+            pred_rows = []
+            n_pred = None
+
+    if role == 'rules_only' and source_kind == 'video_direct_write':
+        return [{
+            'rule_id': 'video_rules_only_direct_write',
+            'status': 'fail',
+            'severity': 'hard',
+            'expected': 'sql_solver computation',
+            'observed': source_kind,
+            'evidence': bundle_dict.get('source_frames', []),
+            'message': '视频角色为 rules_only（仅提供规则），禁止直接写出视频答案而不回表计算',
+        }]
+
+    # 1. Explicit time window conflict between video evidence and solver SQL
+    vid_text = f"{bundle_dict.get('metric_definition', '')} {bundle_dict.get('reason', '')}"
+    vid_wins = _extract_video_time_windows(vid_text)
+    sql_wins = _extract_video_time_windows(solver_code or '')
+    if vid_wins and sql_wins and not (vid_wins & sql_wins) and not bool(align.get('time_aligned', False)):
+        return [{
+            'rule_id': 'video_time_window_conflict',
+            'status': 'fail',
+            'severity': 'hard',
+            'expected': sorted(vid_wins),
+            'observed': sorted(sql_wins),
+            'evidence': bundle_dict.get('source_frames', []),
+            'message': f'视频口径时间窗口 {sorted(vid_wins)} 与 SQL 查询窗口 {sorted(sql_wins)} 冲突',
+        }]
+
+    is_db_query = (source_kind == 'sql_solver') or ('run_sql(' in (solver_code or '') and 'result = None' not in (solver_code or ''))
+    is_agg_query = bool(re.search(r'\b(?:COUNT|SUM|AVG|MIN|MAX)\s*\(', solver_code or '', re.I))
+    asks_video_subset = bool(re.search(r'视频中|视频里|from\s+the\s+video|in\s+the\s+video', question or '', re.I))
+    wants_full_records = (
+        (contract is not None and getattr(contract, 'granularity', None) == 'record')
+        or bool(re.search(r'(?i)\b(?:all\s+(?:the\s+)?records|all\s+rows|all\s+transactions|full\s+table)\b|全部(?:记录|明细|交易|数据)', question or ''))
+    )
+
+    if role in ('displayed_data', 'mixed') and not allow_replace:
+        n_obs = len(observed_vals)
+        obs_entities = _extract_non_numeric_entities(observed_vals)
+        pred_entities = _extract_non_numeric_entities(pred_rows)
+
+        # 2. Same row count, completely disjoint entity set
+        if is_db_query and n_obs > 0 and n_pred == n_obs and obs_entities and pred_entities and not (obs_entities & pred_entities):
+            if coverage_scope in ('partial_sample', 'complete') or asks_video_subset:
+                return [{
+                    'rule_id': 'video_entity_scope_conflict',
+                    'status': 'fail',
+                    'severity': 'hard',
+                    'expected': sorted(obs_entities)[:10],
+                    'observed': sorted(pred_entities)[:10],
+                    'evidence': bundle_dict.get('source_frames', []),
+                    'message': f'预测与视频观察行数相同({n_pred}行)但实体完全不一致，且未完成全库范围对齐',
+                }]
+            return [{
+                'rule_id': 'video_scope_check',
+                'status': 'unknown',
+                'severity': 'soft',
+                'observed': {'obs_entities': sorted(obs_entities)[:5], 'pred_entities': sorted(pred_entities)[:5]},
+                'message': '预测与视频实体不一致但视频范围未知，保守降级为 unknown',
+            }]
+
+        # 3. Full-DB aggregation returning single scalar row vs multi-row/sample video display
+        if is_db_query and is_agg_query and n_pred == 1:
+            if asks_video_subset and n_obs > 1:
+                return [{
+                    'rule_id': 'video_scope_conflict',
+                    'status': 'fail',
+                    'severity': 'hard',
+                    'expected': f'displayed rows ({n_obs}) or aligned scope',
+                    'observed': {'pred_rows': n_pred, 'is_agg_query': True, 'video_observed_rows': n_obs},
+                    'evidence': bundle_dict.get('source_frames', []),
+                    'message': '题面询问视频中样本数据，不应以未对齐的整库聚合单值替代',
+                }]
+            return [{
+                'rule_id': 'video_scope_check',
+                'status': 'unknown',
+                'severity': 'soft',
+                'observed': {'pred_rows': n_pred, 'is_agg_query': True, 'video_observed_rows': n_obs, 'coverage_scope': coverage_scope},
+                'message': 'SQL 为整库聚合值而视频范围为未完全对齐样本，不能仅凭行数<=观察行数判过，保留 unknown',
+            }]
+
+        # 4. Multi-row DB expansion: only hard-fail when partial_sample is established & full records not explicitly requested
+        if is_db_query and n_obs > 0 and n_pred is not None and n_pred > n_obs:
+            if coverage_scope == 'partial_sample' and (asks_video_subset or not wants_full_records):
+                return [{
+                    'rule_id': 'video_scope_conflict',
+                    'status': 'fail',
+                    'severity': 'hard',
+                    'expected': f'sample scope <= {n_obs} rows or verified db_alignment',
+                    'observed': {'pred_rows': n_pred, 'video_observed_rows': n_obs, 'coverage_scope': coverage_scope},
+                    'evidence': bundle_dict.get('source_frames', []),
+                    'message': f'allow_full_db_replacement=False，禁止无依据将视频样本({n_obs}行)扩大为全库查询({n_pred}行)',
+                }]
+            return [{
+                'rule_id': 'video_scope_check',
+                'status': 'unknown',
+                'severity': 'soft',
+                'observed': {'pred_rows': n_pred, 'video_observed_rows': n_obs, 'coverage_scope': coverage_scope, 'wants_full_records': wants_full_records},
+                'message': f'数据库明细输出 {n_pred} 行大于视频展示 {n_obs} 行，但无法仅由行数差否定全库合法明细，保守降级为 unknown',
+            }]
+
+        if coverage_scope in ('partial_sample', 'unknown'):
+            return [{
+                'rule_id': 'video_scope_check',
+                'status': 'unknown',
+                'severity': 'soft',
+                'observed': {'role': role, 'coverage_scope': coverage_scope, 'pred_rows': n_pred},
+                'message': f'视频范围为 {coverage_scope} 且未完成全库范围对齐核验，保留 unknown',
+            }]
+
+    if role == 'unknown':
+        return [{
+            'rule_id': 'video_scope_check',
+            'status': 'unknown',
+            'severity': 'soft',
+            'observed': {'role': role, 'coverage_scope': coverage_scope},
+            'message': '视频角色为 unknown，需人工或进一步证据确认',
+        }]
+
+    return [{
+        'rule_id': 'video_scope_check',
+        'status': 'pass',
+        'severity': 'soft',
+        'observed': {'role': role, 'coverage_scope': coverage_scope, 'allow_full_db_replacement': allow_replace},
+        'message': f'视频证据约束核验通过 (role={role}, scope={coverage_scope})',
+    }]
+
+
+@dataclass
 class VideoResultResult:
     """单 task 的端到端判定结果(三步串联)."""
 
@@ -131,9 +482,10 @@ class VideoResultResult:
     distractor_notes: str = ""
     reason: str = ""
     error: str = ""
+    evidence_bundle: Optional[dict] = None
 
     def to_jsonable(self) -> dict:
-        return {
+        out = {
             "task_id": self.task_id,
             "has_video": self.has_video,
             "has_displayed_answer": self.has_displayed_answer,
@@ -147,6 +499,9 @@ class VideoResultResult:
             "reason": self.reason,
             "error": self.error,
         }
+        if self.evidence_bundle is not None:
+            out["evidence_bundle"] = self.evidence_bundle
+        return out
 
 
 # ---------------------------------------------------------------------------
@@ -592,6 +947,7 @@ async def run_video_result_voted(
         agg.decision = "RECOMPUTE"
         agg.confidence = round(sum(r.confidence for r in oks) / len(oks), 3)
         agg.reason = f"{n_hda}/{len(oks)} 轮认为视频直接显示了答案 (未过半), 判重算。"
+        agg.evidence_bundle = build_video_evidence_bundle(agg, oks).to_dict()
         return _write_result(agg, tally)
 
     # 在判 true 的轮里取 decision 众数
@@ -608,4 +964,5 @@ async def run_video_result_voted(
     agg.distractor_notes = rep.distractor_notes
     agg.reason = (f"{n_hda}/{len(oks)} 轮判定视频已显示答案; "
                   f"{len(picked)}/{len(true_rounds)} 轮决策为 {dec_vote}。{rep.reason}")
+    agg.evidence_bundle = build_video_evidence_bundle(agg, oks).to_dict()
     return _write_result(agg, tally)

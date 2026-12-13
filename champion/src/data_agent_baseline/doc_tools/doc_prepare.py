@@ -140,6 +140,16 @@ def _load_cached(cache_dir: Path, doc_stem: str, cache_key: str) -> Optional[Str
 
 def _restore_result(raw: dict) -> StructResult:
     stats = raw.get("stats", {})
+    plan = raw.get("plan", {}) or {}
+    col_to_section = raw.get("col_to_section", {}) or {}
+    if not col_to_section and isinstance(plan, dict):
+        for sec in plan.get("sections", []) or []:
+            if not isinstance(sec, dict):
+                continue
+            sid = str(sec.get("id", ""))
+            for c in sec.get("columns", []) or []:
+                if c != "record_id" and c not in col_to_section:
+                    col_to_section[str(c)] = sid
     return StructResult(
         table_name=raw["table_name"],
         primary_key=raw.get("primary_key", ["record_id"]),
@@ -149,10 +159,48 @@ def _restore_result(raw: dict) -> StructResult:
         n_sections=stats.get("n_sections", 0),
         n_failed_sections=stats.get("n_failed_sections", 0),
         global_notes=raw.get("global_notes", ""),
-        plan=raw.get("plan", {}) or {},
+        plan=plan,
         normalize_stats=raw.get("normalize_stats", {}) or {},
         provenance=raw.get("provenance", {}) or {},
+        col_to_section=col_to_section,
+        doc_sha256=str(raw.get("doc_sha256", "") or ""),
+        provenance_schema_version=int(raw.get("provenance_schema_version", 1)),
     )
+
+
+def _maybe_write_provenance_sidecar(
+    cache_dir: Path,
+    doc_path: Path,
+    res: StructResult,
+    *,
+    cache_source: str,
+) -> Path | None:
+    """Write <doc_stem>.provenance.json sidecar (never in DB/prediction.csv) when `document` is enabled."""
+    from tools_v2.artifact_cache import file_digest
+    from tools_v2.quality_config import feature_enabled
+
+    if not feature_enabled("document"):
+        return None
+    actual_sha = file_digest(doc_path) if doc_path.is_file() else ""
+    recorded_sha = res.doc_sha256 or actual_sha
+    prov = res.provenance or {}
+    prov_status = "available" if prov else "degraded_missing"
+    if actual_sha and recorded_sha and actual_sha != recorded_sha:
+        prov_status = "degraded_sha_mismatch"
+    sidecar = {
+        "schema_version": res.provenance_schema_version or 1,
+        "doc_name": doc_path.name,
+        "doc_sha256": recorded_sha,
+        "actual_doc_sha256": actual_sha,
+        "table_name": res.table_name,
+        "cache_source": cache_source,
+        "provenance_status": prov_status,
+        "col_to_section": res.col_to_section or {},
+        "provenance": prov,
+    }
+    out_path = cache_dir / f"{doc_path.stem}.provenance.json"
+    _save_json(sidecar, out_path)
+    return out_path
 
 
 def _fill_info(info: DocTableInfo, res: StructResult) -> None:
@@ -419,6 +467,7 @@ async def prepare_doc_tables_async(
                 (cache_dir / f'{doc_path.stem}.cache_key').write_text(ck)
                 _save_json({'key': ck, 'source': source, 'payload_sha256': digest_json(cached.to_jsonable())},
                            cache_dir / f'{doc_path.stem}.cache_source.json')
+                _maybe_write_provenance_sidecar(cache_dir, doc_path, cached, cache_source=source)
                 logger.info(
                     "[doc_prepare] {} cache hit: {} ({} rows)",
                     source, doc_path.name, len(cached.rows),
@@ -449,6 +498,7 @@ async def prepare_doc_tables_async(
                     _save_json({'key': ck, 'source': 'fresh', 'shared_stored': stored,
                                 'payload_sha256': digest_json(res.to_jsonable())},
                                cache_dir / f'{doc_path.stem}.cache_source.json')
+                _maybe_write_provenance_sidecar(cache_dir, doc_path, res, cache_source='fresh')
             except Exception as e:  # noqa: BLE001
                 logger.warning("[doc_prepare] cache save failed for {}: {}", doc_path.name, e)
             # 落 fanout 中间轨迹 (planner/section worker 原始返回, 含失败重试版本).

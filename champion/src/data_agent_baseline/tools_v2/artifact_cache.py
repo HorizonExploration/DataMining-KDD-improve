@@ -9,6 +9,8 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from tools_v2.quality_config import feature_enabled
+
 
 def digest_json(value) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
@@ -58,6 +60,7 @@ def document_identity(doc: Path, knowledge: Path | None, model, transform_model,
         'api_profile': os.environ.get('MODEL_API_PROFILE', 'openai'),
         'thinking_format': os.environ.get('MODEL_THINKING_FORMAT', 'legacy'),
         'solver_thinking': os.environ.get('MODEL_SOLVER_THINKING', 'default'),
+        'doc_provenance_enabled': feature_enabled('document'),
         'code': {str(p.relative_to(champion)): file_digest(p) for p in code},
     }
 

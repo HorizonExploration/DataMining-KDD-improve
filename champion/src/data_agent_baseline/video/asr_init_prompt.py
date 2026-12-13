@@ -176,6 +176,7 @@ def write_init_prompt(
             base_url=qwen_endpoint or cfg["base_url"],
             api_key=cfg["api_key"],
             timeout=QWEN_TIMEOUT,
+            max_retries=0,
             http_client=limit_sync_client(httpx.Client(timeout=QWEN_TIMEOUT)),
         )
     if qwen_model is None:
