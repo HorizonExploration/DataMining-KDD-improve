@@ -1,0 +1,25 @@
+{
+  "frozen_at": "2026-12-12T21:35:07.794808+08:00",
+  "git_head": "bb50d5204cc6f090dfd015f5deefc7eba8b3e44d",
+  "python_version": "3.12.3",
+  "uv_lock_sha256": "ef3287c1e07a044a476c4f1a0e6497b602e4f588c53470c0d337e6abd678d38f",
+  "public_reference_tasks_sha256": "5d1bfd2928ae99bc4d271feebfc747ca1a8805f6913c2dc682d60bc32855d41b",
+  "task_count": 60,
+  "unique_task_count": 60,
+  "scorers": {
+    "course_evaluator_path": "champion/src/data_agent_baseline/run_compare_to_gt.py",
+    "course_evaluator_sha256": "b5caea96317f6e37c0738bec96d19a098d8cbeb1105e924530830d40b6977846",
+    "official_evaluator_path": "DataSpace/evaluation/evaluate.py",
+    "official_evaluator_sha256": "9eeb1edcc72d963610f497ebf98287887659f52656092ada0a55290a066bfbc8"
+  },
+  "baseline_archive": {
+    "path": "runs/shared_public60_20261026",
+    "manifest_identity_sha256": "593e0cef16140ec31dae33df7e4657e8ecee189ab553fac7b3743271c2a82799",
+    "course_score_100": 78.90266666666666,
+    "official_task_accuracy": 0.6666666666666666,
+    "official_pass_count": 40,
+    "course_full_count": 36,
+    "course_partial_count": 15,
+    "course_zero_count": 9
+  }
+}

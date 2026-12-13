@@ -42,18 +42,18 @@ chmod 600 .env
 
 在本机编辑 `.env` 填入 `MODEL_API_KEY`，不要将令牌写入 README、日志、命令历史或提交。默认模板为文本 plus、视频 max，四题并行、请求合计上限二。它们是不同层级的并发参数。
 
-先执行非计费预览：
+先执行非计费预览（三层优先级：显式环境变量 > `.env` > 代码兜底默认值）：
 
 ```bash
-bash scripts/run_tasks.sh --dry-run --all
+bash scripts/run_tasks.sh --b5 --all --live-score --dry-run
 ```
 
 再执行会调用模型的验证：
 
 ```bash
 python scripts/check_model.py
-bash scripts/run_tasks.sh task_44
-python scripts/run_model_trial.py --model ecnu-max --tasks task_102
+bash scripts/run_tasks.sh --b0 task_44 --live
+bash scripts/run_tasks.sh --b5 task_102 --live
 ```
 
 文本工具验证不等于视频端到端验证。本轮故障正是文本成功而 plus 图片请求失败；确认视频帧、工具调用与最终 CSV 都可用后再运行全量。

@@ -8,7 +8,7 @@ import tarfile
 import zipfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 TEXT_SUFFIXES = {'.log', '.json', '.jsonl', '.txt', '.tsv', '.cache_key', '.py'}
 
 

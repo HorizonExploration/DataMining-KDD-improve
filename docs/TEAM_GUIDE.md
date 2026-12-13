@@ -17,8 +17,8 @@
 | 运行与续跑 | [运行说明](加速运行与断点续跑.md) | 新实验、实时进度、恢复和缓存 |
 | 原始与修复后的评测 | [结果索引](../results/public60_20261026/README.md) | 查看60题成绩、前后差异与配置指纹 |
 | 每题成绩和耗时 | [task_results.csv](../results/public60_20261026/task_results.csv) | 筛选零分题、部分分题和慢题 |
-| 总体评价 | [实验分析](本次全量实验评价与耗时分析.md) | 报告写作、错误分析和后续优化 |
-| API故障定位 | [混合模型修复](ECNU混合模型修复说明.md) | 理解plus图片500与max验证过程 |
+| 总体评价 | [实验分析](archive/本次全量实验评价与耗时分析.md) | 报告写作、错误分析和后续优化 |
+| API故障定位 | [混合模型修复](archive/ECNU混合模型修复说明.md) | 理解plus图片500与max验证过程 |
 | 来源和贡献边界 | [THIRD_PARTY_NOTICES](../THIRD_PARTY_NOTICES.md) | 区分上游实现与本项目改进 |
 | 课程与部署原始资料 | [intro-plan](../intro-plan/README.md) | 阅读原始PPT和初期部署计划 |
 | 本轮预测及求解资料 | [共享运行归档](../runs/shared_public60_20261026/README.md) | 直接检查60题CSV、完成凭据、求解代码和计时 |
@@ -47,7 +47,9 @@ source scripts/env.sh
 bash scripts/test_offline.sh
 ```
 
-离线检查不需要 `.env`、真实令牌或数据集。发布时已在无本机数据的导出副本中通过28项检查。
+离线检查不需要 `.env`、真实令牌或数据集（当前覆盖 14 个离线测试脚本，含模型路由、限流预算、B0～B5 生产链路、预检准入、实时看板及离线后处理回归）。
+
+当前唯一有效的下一轮正式实验流程请统一遵循 [S4 实验协议](optimization/S4_EXPERIMENT_PROTOCOL.md) 与 [P9 执行指令](optimization/prompts/P9-B5一次跑完.md)：离线验收 → 新密钥双路预检 → B5 定向 14 题 → 独立 B5 公开 60 题 → 原始 B5 双评分 → 同源离线五组后处理消融（`raw`/`dates`/`projection`/`evidence`/`single`）。注意 `--refine` 不等于启用 B5，且派生结果必须写入独立目录，严禁覆盖原始 `predictions/` 与 `evaluation.json`。
 
 要执行真实实验，再按SETUP下载资源并填写本机 `.env`：
 

@@ -20,14 +20,27 @@ flowchart TD
 |---|---|
 | `champion/src/data_agent_baseline/zz_agent_v2.py` | 批量任务、工具循环、阶段计时与完成记录 |
 | `tools_v2/general_tools.py` | 模型配置、按视频输入路由、客户端构造 |
-| `tools_v2/model_http.py` | 异步限流、429 重试、脱敏请求用量 |
+| `tools_v2/model_http.py` | 异步限流、429 与瞬态传输异常指数退避、阶段请求预算、脱敏请求用量 |
 | `tools_v2/speed_runtime.py` | 同步/异步共享预算、冷却恢复、后台视频单路执行 |
 | `tools_v2/artifact_cache.py` | 文档缓存指纹、完整性检查与原子写入 |
-| `tools_v2/run_state.py` | 源码、输入、模型及设置指纹和完成凭据 |
+| `tools_v2/runtime_config.py` / `quality_config.py` | 统一三层配置解析（显式环境 > `.env` > 兜底默认值）、参数校验与质量开关策略 |
+| `tools_v2/run_state.py` | 源码、输入、模型、质量配置、双评分器指纹和完成凭据 |
+| `tools_v2/output_contract.py` | 共享最小输出契约、多列/受保护列语义、投影与逻辑护栏提示（在线与离线共用单一真相源） |
+| `tools_v2/output_finalize.py` | 在线投影与内部 `record_id` 溯源保护（复用 `output_contract` 保护规则） |
+| `tools_v2/output_validate.py` | 独立 DuckDB 统计复算、三值逻辑与纯数值格式污染校验（`pass/fail/unknown`） |
+| `tools_v2/field_disambiguation.py` / `doc_evidence.py` / `repair_controller.py` | 字段消歧、文档原文指标核验、异常安全有界修正与回退 |
 | `doc_tools/doc_prepare.py` | 文档抽取、缓存使用和结构化表生成 |
 | `video/frame_html_tool.py` | 视频截图转版面文本，继承任务模型与线程上下文 |
+| `scripts/run_tasks.sh` / `live_progress.py` / `check_model.py` | 一键实验预设入口（`--b0`/`--b5`/`--all`/`--focus14`/`--live-score`/`--refine`）、只读可视化进度条与得分看板、双路能力与路由准入预检 |
+| `scripts/refine_predictions.py` / `source_checks.py` / `benchmark_replay.py` | 零模型请求的离线确定性后处理（`dates`/`projection`/`evidence`）、只读源表核对、派生身份绑定与同源五组消融回放（单向依赖 `champion/src/.../tools_v2`） |
 
-表中 `tools_v2/`、`doc_tools/`、`video/` 相对 `champion/src/data_agent_baseline/`。
+表中 `tools_v2/`、`doc_tools/`、`video/` 相对 `champion/src/data_agent_baseline/`，`scripts/` 相对仓库根目录。
+
+## 在线与离线边界（P10 融合规范）
+
+- `KDD_QUALITY_FEATURES`（在线 B5 开关）与 `--refine`（离线确定性后处理）完全独立：`--refine` 仅作用于 `--all` 退出后派生目录，不改变原始求解路径，也**不等于**启用 B5。
+- 共享输出契约（`output_contract.py`）属于 `champion/src` 推理身份，影响在线行为的改动自动更新 `run_identity`；纯离线后处理脚本（`refine_predictions.py` / `source_checks.py` / `benchmark_replay.py`）单独计入派生身份 `derived_identity_sha256`，仅修改离线规则不会破坏历史运行凭据的验证与回放。
+- 当前统一实验流程见 [S4 实验协议](optimization/S4_EXPERIMENT_PROTOCOL.md) 与 [P9 执行指令](optimization/prompts/P9-B5一次跑完.md)。
 
 ## 本项目新增与适配
 

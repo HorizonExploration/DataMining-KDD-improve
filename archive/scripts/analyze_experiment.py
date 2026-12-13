@@ -9,7 +9,7 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 RUN = ROOT / 'runs/baseline_full_20261025'
 evaluation = json.loads((RUN / 'evaluation.json').read_text())
 session = json.loads((RUN / 'current_session.json').read_text())

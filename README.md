@@ -6,6 +6,43 @@
 
 团队成员请先看 [团队使用指南](docs/TEAM_GUIDE.md)：已共享资料、环境准备、建议分工和协作口径。
 
+## 公开 60 题单轮优化与评测
+
+当前唯一有效的下一轮实验流程统一定义在 [S4 实验协议](docs/optimization/S4_EXPERIMENT_PROTOCOL.md) 与 [P9 执行指令](docs/optimization/prompts/P9-B5一次跑完.md)（完整离线验收 → 新密钥双模型预检 → B5 定向 14 题 → 独立 B5 公开 60 题 → 原始 B5 双评分 → 同源离线五组后处理消融 → 逐题分析报告）。
+
+- **`KDD_QUALITY_FEATURES`（在线质量开关）与 `--refine`（离线确定性后处理）完全正交**：`--refine` **不等于**启用 B5；默认两者均关闭，保持原 B0 行为兼容。
+- **原始预测与派生后处理严格隔离**：实验目录下的 `predictions/`、`completion.json`、`exit-code.txt` 与 `evaluation.json` 始终保留原始模型结果；离线派生输出写入独立目录（如 `comparison/` 或独立 `ablation/`），并在 `replay.json` / `summary.json` 中单独绑定 `derived_identity_sha256`、规则版本、阶段顺序、源码指纹和双评分器指纹，绝不覆盖原始产物。
+
+```bash
+# 一键预览 / 启动（自动按 月日_时分 如 1214_0325 命名并隔离缓存）
+KDD_ENV_FILE=.env.example bash scripts/run_tasks.sh --b5 --all --live-score --dry-run
+
+# 实际启动简化命令示例（须具备本机 .env 密钥与授权）：
+#   bash scripts/run_tasks.sh --b5 --focus14 --live-score          # 定向 14 题 + 实时进度与得分看板
+#   bash scripts/run_tasks.sh --b5 --all --live-score              # 公开 60 题 + 实时进度与得分看板
+#   bash scripts/run_tasks.sh --b5 --all --refine --live-score     # 全量 B5 + 退出后确定性精修对照
+#   bash scripts/run_tasks.sh --b0 --all --name b0check            # 自定义实验名（runs/b0check_MMDD_HHMM_<pid>）
+
+# 单独终端随时只读查看任意运行中的实验滚动条与实时得分（不写入运行目录、不参与求解）：
+python scripts/live_progress.py runs/<实验目录名> --watch --live-score
+
+# 对已退出全量运行执行同源五组离线消融（raw / dates / projection / evidence / single，零模型请求）
+python scripts/benchmark_replay.py <独立输出目录> runs/<已退出全量目录>
+```
+
+缺失或无有效凭据的题计零，覆盖不全时 `--compare-only` 返回非零退出码；清单、输入或预测哈希不匹配时立即中止。若中断需续跑，保持同一环境和代码执行 `bash scripts/run_tasks.sh --resume runs/<原实验目录名> --refine --all`。
+
+### 历史队友分支 `732d510` 三次全量归档（2026-12-12，仅参考）
+
+| 全量测试 | 得分 |
+|---|---:|
+| 第一次 | 78.7500 |
+| 第二次 | 81.4167 |
+| 第三次 | 83.6945 |
+| **平均分** | **81.2871** |
+
+三次均覆盖公开 60 题，使用课程评分 λ=0.1；规则设计参考了公开题错误分析，仅反映该分支在公开题上的历史表现，不代表当前融合后在线新成绩。
+
 ## 实验结果
 
 2026-10-26 完成固定公开 **60 题**，课程评分使用 `λ=0.1`，缺失预测计零。
@@ -23,7 +60,7 @@
 
 最后 26 题补跑耗时 **71 分 29 秒**，不是从零跑完 60 题的时间。首次启动到最终评分历时约 **10 小时 51 分钟**，其中包含调试、失败重试、配置切换和 WSL 中断。单次公开题结果不能证明模型泛化能力或并发加速倍数。
 
-公开结果：[评测 JSON](results/public60_20261026/evaluation.json) · [逐题成绩与耗时](results/public60_20261026/task_results.csv) · [分析摘要](results/public60_20261026/summary.json) · [详细评价](docs/本次全量实验评价与耗时分析.md)。
+公开结果：[评测 JSON](results/public60_20261026/evaluation.json) · [逐题成绩与耗时](results/public60_20261026/task_results.csv) · [分析摘要](results/public60_20261026/summary.json) · [详细评价](docs/archive/本次全量实验评价与耗时分析.md)。
 
 ## 目录
 
@@ -35,7 +72,8 @@ config/         上游源码版本与来源
 docs/           安装、架构、运行和实验分析
 results/        可公开的脱敏评分、逐题统计和实验配置
 runs/shared_public60_20261026/  本轮预测、完成凭据、求解代码和计时归档
-intro-plan/     课程原始PPT、初期项目梳理与环境搭建计划
+intro-plan/     课程原始PPT、历史baseline复盘与优化计划入口
+archive/        初期环境文档、10月一次性导出/分析脚本与未联调配置模板归档
 .env.example    ECNU 混用配置模板，不含令牌
 ```
 
@@ -139,7 +177,7 @@ bash scripts/test_offline.sh
 - 可审计的完成凭据、原地续跑和配置迁移，保留旧结果与评分。
 - 同时报告课程列匹配分与官方整表准确率，区分输出有效性与业务正确性。
 
-后续优先解决输出列数、日期格式与去重统计错误，再优化 ASR 复用和视频流水线。架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，本轮故障定位见 [ECNU 混合模型修复说明](docs/ECNU混合模型修复说明.md)。
+后续优先解决输出列数、日期格式与去重统计错误，再优化 ASR 复用和视频流水线。架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，本轮故障定位见 [ECNU 混合模型修复说明](docs/archive/ECNU混合模型修复说明.md)。
 
 ## 参考与许可
 
