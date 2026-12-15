@@ -488,15 +488,8 @@ def _build_comparability(base_dir: Path, cand_dir: Path, base_eval: dict, cand_e
         if canon_ev and (b_ev_h.get('course_sha256') != canon_ev.get('course_sha256') or b_ev_h.get('official_sha256') != canon_ev.get('official_sha256')):
             non_comparable_reasons.append('evaluator_differs_from_canonical')
 
-    if b_raw.get('score_basis') == 'refine_single':
-        policies = [(man or {}).get('final_policy') for man in (b_man, c_man)]
-        if not policies[0] or policies[0] != policies[1]:
-            non_comparable_reasons.append('refinement_policy_missing_or_different')
-        if not b_raw.get('complete') or not c_raw.get('complete'):
-            non_comparable_reasons.append('incomplete_refinement')
-    else:
-        _validate_eval_prediction_binding('base', base_dir, base_eval['task_ids'], b_raw, non_comparable_reasons, warnings)
-        _validate_eval_prediction_binding('cand', cand_dir, cand_eval['task_ids'], c_raw, non_comparable_reasons, warnings)
+    _validate_eval_prediction_binding('base', base_dir, base_eval['task_ids'], b_raw, non_comparable_reasons, warnings)
+    _validate_eval_prediction_binding('cand', cand_dir, cand_eval['task_ids'], c_raw, non_comparable_reasons, warnings)
 
     if not b_man or not c_man:
         warnings.append('缺少 run_manifest.json, 无法核验源码/输入/模型配置一致性 (仅作诊断对比)')
@@ -570,25 +563,15 @@ def compare_runs(
     cand_dir: Path,
     out_dir: Path,
     allow_scope_mismatch: bool = False,
-    raw: bool = False,
 ) -> dict[str, Any]:
     base_dir = base_dir.resolve()
     cand_dir = cand_dir.resolve()
     out_dir = out_dir.resolve()
 
+    base_eval = _load_eval_bundle(base_dir, 'base')
+    cand_eval = _load_eval_bundle(cand_dir, 'cand')
     base_meta = _load_run_metadata(base_dir)
     cand_meta = _load_run_metadata(cand_dir)
-    use_final = not raw and any(
-        (directory / 'final').exists() or (meta['manifest'] or {}).get('final_policy')
-        for directory, meta in ((base_dir, base_meta), (cand_dir, cand_meta))
-    )
-    basis = 'final' if use_final else '.'
-    base_eval = _load_eval_bundle(base_dir / basis, 'base')
-    cand_eval = _load_eval_bundle(cand_dir / basis, 'cand')
-    if use_final:
-        from refine_predictions import verify_final
-        for directory, bundle, meta in ((base_dir, base_eval, base_meta), (cand_dir, cand_eval, cand_meta)):
-            verify_final(directory, bundle['raw'], meta['manifest'])
 
     comp = _build_comparability(base_dir, cand_dir, base_eval, cand_eval, base_meta, cand_meta)
     if comp['scope_mismatch'] and not allow_scope_mismatch:
@@ -674,7 +657,7 @@ def compare_runs(
             diagnostics[f'{label}_http_attempts'] = stats.get('total_http_attempts', '')
             evidence.append(stats.get('solver_evidence') or {})
             gold = Path(__file__).resolve().parents[1] / 'data/DataSpace-Benchmark/output' / tid / 'gold.csv'
-            prediction = directory / basis / 'predictions' / tid / 'prediction.csv'
+            prediction = directory / 'predictions' / tid / 'prediction.csv'
             causes = ['unavailable']
             if (directory / 'exit-code.txt').is_file() and re.fullmatch(r'task_\d+', tid) and gold.is_file():
                 causes = classify_prediction_errors(gold, prediction)['causes']
@@ -740,7 +723,6 @@ def compare_runs(
 
     summary = {
         'base_run_dir': str(base_dir),
-        'score_basis': 'refine_single' if use_final else 'raw',
         'cand_run_dir': str(cand_dir),
         'base_task_count': len(base_eval['task_ids']),
         'cand_task_count': len(cand_eval['task_ids']),
@@ -867,7 +849,6 @@ def main() -> int:
     parser.add_argument('cand_run', type=Path)
     parser.add_argument('--out-dir', type=Path, required=True)
     parser.add_argument('--allow-scope-mismatch', action='store_true')
-    parser.add_argument('--raw', action='store_true', help='显式比较原始求解分，不用于融合验收')
     args = parser.parse_args()
     try:
         summary = compare_runs(
@@ -875,13 +856,11 @@ def main() -> int:
             args.cand_run,
             args.out_dir,
             allow_scope_mismatch=args.allow_scope_mismatch,
-            raw=args.raw,
         )
     except ValueError as err:
         raise SystemExit(str(err))
     print(json.dumps({
         'compared_task_count': summary['compared_task_count'],
-        'score_basis': summary['score_basis'],
         'metrics': summary['metrics'],
         'warnings': summary['comparability']['warnings'],
     }, ensure_ascii=False, indent=2))

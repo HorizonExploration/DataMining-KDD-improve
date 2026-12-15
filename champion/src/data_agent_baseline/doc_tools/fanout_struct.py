@@ -266,7 +266,6 @@ WORKER_SYSTEM = """你是 doc 结构化的 section worker. 单次任务: 把指�
   - 这列仅用于审计回溯, 不影响数据语义; 但务必如实填你实际抽取所依据的那一行, 不要编造.
 
 抽取要点:
-  - 保留近似、上下界等限定词及精度，不能把估计值写成确数。名称、目标、说明等文本字段逐字摘录，不改写或概括。
   - 中文数字 → 阿拉伯数字归一. 其他数值**保留 doc 原文形式**, 不要主动加/去单位、不要改
     小数位、不要把百分号去掉. 列签名匹配对格式敏感, 改格式会破坏下游评测.
   - **doc 显式声明的特殊格式必须原样保留**: 当 doc 正文对某字段明确说明它采用某种特殊书写
@@ -1127,17 +1126,13 @@ def _extract_python(text: str) -> str | None:
     return None
 
 
-def _skip_normalization(value: str | None) -> bool:
-    return value is None or str(value).strip().casefold() in {"", "null", "nan", "n/a", "na", "不适用", "未明确"}
-
-
 def _distinct_nonnull(rows: list[dict[str, str]], col: str, limit: int = 300) -> list[str]:
     """收集某列全部 distinct 非空原值 (保持首次出现顺序), 上限 limit 防 prompt 过长."""
     seen: set[str] = set()
     out: list[str] = []
     for r in rows:
         v = r.get(col)
-        if _skip_normalization(v):
+        if v is None or v == "" or v == "NULL":
             continue
         if v in seen:
             continue
@@ -1227,40 +1222,6 @@ _NUMERIC_KEEP_COMMA_RE = re.compile(
     r"保留千分位|(?<![不无])(?:带|含)千分位|with\s+commas?|keep\s+commas?|文本型|纯文本|字符串类型|列表|逗号分隔",
     re.I,
 )
-_SCHEMA_UNIT = re.compile(r"单位\s*[:：为]?\s*(百万元|亿元|万元|元|万股|股)(?=[\s,，;；。)）]|$)")
-_QUALIFIED_NUMBER = re.compile(
-    r"^(?:约为?|大约|近|超过|不足|至少|至多|[<>≤≥≈~]|(?:approximately|about|over|nearly|at least|up to)\s+)"
-    r"\s*[=+-]?\s*\d", re.I,
-)
-
-
-def _literal_amounts(plan: dict, col: str, values: list[str]) -> dict[str, str]:
-    """Strip only an explicit, identical source/target unit. Never infer a scale."""
-    schema = plan.get("schema")
-    spec = schema.get(col) if isinstance(schema, dict) else None
-    if not isinstance(spec, dict) or _identifier_column(plan, col):
-        return {}
-    formats = plan.get("column_normalize")
-    rule = formats.get(col) if isinstance(formats, dict) else None
-    target_format = str(rule.get("target_format") or "") if isinstance(rule, dict) else ""
-    target = str(spec.get("task_meaning") or "")
-    units = set(_SCHEMA_UNIT.findall(target))
-    if (len(units) != 1 or units != set(_SCHEMA_UNIT.findall(str(spec.get("doc_meaning") or "")))
-            or not _NUMERIC_TASK_RE.search(target) or _NUMERIC_KEEP_COMMA_RE.search(target)
-            or set(_SCHEMA_UNIT.findall(target_format)) - units
-            or re.search(r"保留单位|带单位后缀|原样|原文", target + target_format)
-            or _NUMERIC_KEEP_COMMA_RE.search(target_format)):
-        return {}
-    unit = units.pop()
-    stripped = {}
-    for value in values:
-        text = str(value).strip()
-        number = text.removesuffix(unit).rstrip()
-        if not _STRICT_THOUSANDS_COMMA_RE.fullmatch(number):
-            return {}
-        if number != text:
-            stripped[value] = number.replace(",", "")
-    return stripped
 
 
 def _parse_cn_int(token: str) -> int | None:
@@ -1355,8 +1316,6 @@ def _validate_normalized_value(original: str, normalized: str, *, identifier: bo
         return "identifier_changed"
     if orig and not norm:
         return "value_erased"
-    if _QUALIFIED_NUMBER.match(orig) and orig != norm and not _QUALIFIED_NUMBER.match(norm):
-        return "numeric_qualifier_lost"
     m = _ISO_DATE_RE.match(norm)
     if not m:
         return None
@@ -1693,11 +1652,11 @@ async def generate_transforms(
         if not isinstance(target, str) or not target.strip():
             logger.warning("[fanout] gen_transform: skip col={!r} (target_format missing)", col)
             continue
-        distinct = _distinct_nonnull(rows, col, limit=len(rows) + 1)
-        if not distinct or len(_literal_amounts(plan, col, distinct)) == len(distinct):
-            continue
+        distinct = _distinct_nonnull(rows, col)
+        if not distinct:
+            continue  # 整列空, 无需归一
         doc_fmt = spec.get("doc_format", "") if isinstance(spec.get("doc_format"), str) else ""
-        code = await _gen_transform_for_col(col, target, doc_fmt, distinct[:300], trace=trace, identifier=_identifier_column(plan, col))
+        code = await _gen_transform_for_col(col, target, doc_fmt, distinct, trace=trace, identifier=_identifier_column(plan, col))
         if code:
             out[col] = code
     return out
@@ -1731,7 +1690,6 @@ def apply_column_normalize(
     transform 契约是逐值纯函数, 映射与逐行调用等价, 且天然去重、更快.
     """
     rules = _sanitize_normalize_rules(plan, schema_cols, transforms)
-    schema_map = plan.get("schema") if isinstance(plan.get("schema"), dict) else {}
     stats: dict[str, dict] = {col: {"applied": 0, "skipped_null": 0, "failed": 0, "coerced": 0, "errors": [], "samples": []} for col in rules}
     new_rows = [dict(r) for r in rows]
     for col, rule in rules.items():
@@ -1739,11 +1697,9 @@ def apply_column_normalize(
         identifier = _identifier_column(plan, col)
         # 全量 distinct 非空原值 (limit 设为行数+1, 等效不截断).
         distinct = _distinct_nonnull(new_rows, col, limit=len(new_rows) + 1)
-        literal = _literal_amounts(plan, col, distinct)
-        distinct = [value for value in distinct if value not in literal]
-        results, fatal = _run_transform_on_distinct(rule["transform_py"], distinct) if distinct else ([], None)
+        results, fatal = _run_transform_on_distinct(rule["transform_py"], distinct)
         # 建 {原值: (kind, new_value, errmsg)}. kind ∈ {str,num,none} 为成功; bad/err 为失败.
-        vmap = {value: ("str", number, "") for value, number in literal.items()}
+        vmap: dict[str, tuple[str, str, str]] = {}
         if fatal is not None:  # 整列编译失败 (sanitize 已校验, 一般到不了这)
             for v in distinct:
                 vmap[v] = ("err", v, fatal)
@@ -1767,7 +1723,7 @@ def apply_column_normalize(
                     vmap[v] = ("err", v, "整列超时后未执行 (同一 transform 含死循环)")
         for r in new_rows:
             v = r.get(col)
-            if _skip_normalization(v):
+            if v is None or v == "" or v == "NULL":
                 st["skipped_null"] += 1
                 continue
             kind, new_v, errmsg = vmap.get(v, ("err", v, "未在 distinct 映射中 (内部错误)"))
@@ -1799,6 +1755,7 @@ def apply_column_normalize(
                 if pair not in samples:
                     samples.append(pair)
 
+    schema_map = plan.get("schema") if isinstance(plan, dict) and isinstance(plan.get("schema"), dict) else {}
     for col in schema_cols:
         if col == "record_id" or col in rules or _identifier_column(plan, col):
             continue
@@ -1813,20 +1770,19 @@ def apply_column_normalize(
         numeric_col = bool(_NUMERIC_TASK_RE.search(task_m))
         if not (explicit_strip or numeric_col):
             continue
-        non_null = _distinct_nonnull(new_rows, col, limit=len(new_rows) + 1)
-        literal = _literal_amounts(plan, col, non_null)
-        if not literal and not any("," in str(value) for value in non_null):
+        non_null = [str(r.get(col)).strip() for r in new_rows if r.get(col) not in (None, "", "NULL")]
+        if not non_null or not any(re.search(r",\d{3}(?:[,.]|$)", v) for v in non_null):
             continue
-        if not all(_STRICT_THOUSANDS_COMMA_RE.fullmatch(literal.get(value, str(value).strip())) for value in non_null):
+        if not all(_STRICT_THOUSANDS_COMMA_RE.fullmatch(v) for v in non_null):
             continue
         st = {"applied": 0, "skipped_null": 0, "failed": 0, "coerced": 0, "errors": [], "samples": []}
         for r in new_rows:
             v = r.get(col)
-            if _skip_normalization(v):
+            if v is None or v == "" or v == "NULL":
                 st["skipped_null"] += 1
                 continue
             raw_v = str(v)
-            stripped_v = literal.get(raw_v, raw_v.strip().replace(",", ""))
+            stripped_v = raw_v.strip().replace(",", "")
             r[col] = stripped_v
             st["applied"] += 1
             if stripped_v != raw_v and len(st["samples"]) < 20:

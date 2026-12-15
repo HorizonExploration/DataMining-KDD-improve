@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from refine_predictions import ROOT, SINGLE_STAGES, STAGES, generate
+from refine_predictions import ROOT, STAGES, generate
 
 
 def evaluate(path: Path) -> tuple[dict[str, float], dict[str, int], dict[str, Any]]:
@@ -25,7 +25,7 @@ def evaluate(path: Path) -> tuple[dict[str, float], dict[str, int], dict[str, An
 
 
 def compare_cases(run: Path) -> list[tuple[str, list[Path], list[str]]]:
-    return [('raw', [run], []), ('single', [run], list(SINGLE_STAGES))]
+    return [('raw', [run], []), ('single', [run], ['dates', 'evidence', 'projection'])]
 
 
 def build_cases(runs: list[Path], *, compare_only: bool) -> list[tuple[str, list[Path], list[str]]]:

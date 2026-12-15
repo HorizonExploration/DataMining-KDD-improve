@@ -8,13 +8,13 @@
 
 ## 公开 60 题单轮优化与评测
 
-新实验按 **Solver → 单源 Refine → 双评分** 交付，不再手工追加精修。全量、子集、单题和续跑都一样。看板用已验证的预测即时计算融合成绩，按完整题单显示累计总分，另列已计分均分。退出后以 `final/evaluation.json` 为准，交付 `final/predictions/`，逐题变更见 `final/replay.json`。
+当前运行代码恢复到 **P15 联合候选**。Solver 写入 `predictions/`，退出后单独评分；全量可选 Refine。P15 采用 `--lite`、`KDD_SOLVER_PROMPT=p14`、`KDD_JOIN_DIAGNOSTICS=0`，退出后做五组同源回放。
 
-- `--lite` 开启运行保护，`--b0` 关闭。独立可选 `KDD_SOLVER_PROMPT=champion|p13|p14` 和 `KDD_JOIN_DIAGNOSTICS=0|1`，默认 `champion` 与 `0`。旧 `--refine` 和 `--live-score` 可省略；`--no-live` 只关闭看板。
-- 运行根目录的 `predictions/`、完成凭据及 `evaluation.json` 是原始诊断。融合只读本次预测与输入，不拼接历史答案、不按分数选结果。缺题计零，覆盖不全或非零退出不作正式成绩，校验失败不回退显示原始分。
+- `--lite` 开启运行保护，`--b0` 关闭。独立可选 `KDD_SOLVER_PROMPT=champion|p13|p14` 和 `KDD_JOIN_DIAGNOSTICS=0|1`，默认 `champion` 与 `0`。传 `--live` 显示进度，`--live-score` 增加原始分预览。
+- 仅 `--all` 可加 `--refine`，退出后在 `comparison/` 生成 `raw` 和 `single` 对照。只用本次预测和输入，不按分数选答案。非零退出或缺题仅供诊断。
 - 旧 B5 及其语义自动修正已移除。Lite 不决定答案正确性，Refine 不读取 gold，不把评分反馈给 Solver。
 
-### 最近一次完整全量：P15（R6）
+### 当前独立全量基准：P15（R6）
 
 | 同一轮公开 60 题 | 课程分 / 100 | 官方整题通过 | 课程零分 |
 |---|---:|---:|---:|
@@ -23,7 +23,7 @@
 
 这是同一批预测的前后对照，不是两次独立在线实验。[逐题五组成绩](results/p15_full_1215_0016_72895/scores.csv)中，`raw` 是原始结果，`dates`、`projection`、`evidence` 分别只启用一项，`single` 是三项按固定顺序融合。各组 `*_course` 取均值乘 100，`*_official` 求和即通过数。按[现行协议](docs/optimization/S4_EXPERIMENT_PROTOCOL.md)，课程分达标，官方通过数和零分题数尚未达标。
 
-**P16 已将融合纳入默认提交链路，但本次全量因平台额度中断，仅完成 12/60，不报正式全量分。** 详见[实验记录](docs/optimization/EXPERIMENT_LOG.md)。
+P16 断点恢复后融合 82.2223 / 42 题通过，已退回 P15。运行方式和评分路径不跨版本混用，详见[实验记录](docs/optimization/EXPERIMENT_LOG.md)。
 
 ```bash
 source scripts/env.sh
@@ -151,13 +151,14 @@ python scripts/monitor_run.py "$RUN_DIR" | python -m json.tool
 python scripts/resume_current_run.py "$RUN_DIR" --dry-run
 ```
 
-原地续跑会保存历史尝试、拒绝重复启动，并在结束后自动评分。新建实验也自动融合评分。下列命令复核已有结果；对声明了融合策略但缺少 `final/` 的运行，会尝试写入评分，请勿用于只读检查：
+原地续跑会归档旧会话并由监控脚本触发原始评分。对普通新建全量运行，确认退出且没有旧评分或同名回放目录后，按 P15 流程生成原始双分及五组对照：
 
 ```bash
 python scripts/evaluate_run.py "$RUN_DIR"
+python scripts/benchmark_replay.py "$RUN_DIR/ablation" "$RUN_DIR"
 ```
 
-`--tasks task_44` 仅用于没有融合策略的旧目录单题评分，不能作为完整 60 题结果。评分脚本要求实验已经退出；gold 不作为 Agent 输入。目录分离不是操作系统级沙箱，使用任意代码工具时仍需检查实际访问边界。
+五组回放见 `ablation/scores.csv` 和 `ablation/summary.json`，融合预测在 `ablation/single/predictions/`。单题仅执行 `python scripts/evaluate_run.py "$RUN_DIR" --tasks task_44`。评分会写文件，请勿覆盖历史归档；gold 不作为 Agent 输入。
 
 缓存、配置变更和严格续跑见 [加速运行与断点续跑](docs/加速运行与断点续跑.md)。不要直接覆盖已有实验的模型配置或修改预测来提高成绩。
 

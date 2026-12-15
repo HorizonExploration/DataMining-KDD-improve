@@ -71,12 +71,11 @@ class RunCliAndLiveProgressTests(unittest.TestCase):
         self.assertEqual(p_b0['repair_limit'], 0)
         self.assertRegex(p_b0['run_id_preview'], r'^trial-1_\d{4}_\d{4}_\d+$')
 
+        # 4. Invalid --name and --refine with --focus14 both fail cleanly with exit 2
         self.assertEqual(self._run_dry(['--name', 'bad/name', '--all', '--dry-run']).returncode, 2)
         r_ref = self._run_dry(['--refine', '--focus14', '--dry-run'])
-        self.assertEqual(r_ref.returncode, 0, r_ref.stderr)
-        self.assertEqual(json.loads(r_ref.stdout)['score_basis'], 'refine_single')
-        self.assertTrue(p_b0['refine'])
-        self.assertTrue(p_b0['live_score'])
+        self.assertEqual(r_ref.returncode, 2)
+        self.assertIn('--all', r_ref.stderr)
 
     def test_live_progress_readonly_dashboard_and_score_counts(self):
         # Build synthetic 5-task benchmark: 1 full (100), 1 partial (45), 1 zero (0), 1 running, 1 pending
@@ -103,15 +102,7 @@ class RunCliAndLiveProgressTests(unittest.TestCase):
         run_dir = self.root / 'runs/baseline_lite_1214_0325_999'
         (run_dir / 'temp/logs').mkdir(parents=True)
         (run_dir / 'versions.txt').write_text('2026-12-14T03:20:00+08:00\n', encoding='utf-8')
-        inputs = self.root / 'data/input60'
-        for tid in tids:
-            (inputs / tid).mkdir(parents=True)
-            (inputs / tid / 'task.json').write_text('{"question":"List a and b"}')
-        identity = {'inputs': {tid: live_progress.input_fingerprint(inputs / tid) for tid in tids}}
-        fingerprint = live_progress.digest_json(identity)
-        (run_dir / 'run_manifest.json').write_text(json.dumps({
-            'tasks': tids, 'identity': identity, 'identity_sha256': fingerprint,
-        }))
+        (run_dir / 'run_manifest.json').write_text(json.dumps({'tasks': tids}), encoding='utf-8')
         (run_dir / 'console.log').write_text(
             '03:20:01 | DEBUG   | task_10 | Now process task_10 | q1\n'
             '03:20:05 | DEBUG   | task_18 | Now process task_18 | q2\n'
@@ -142,7 +133,7 @@ class RunCliAndLiveProgressTests(unittest.TestCase):
             pfile.write_text(content, encoding='utf-8')
             sha = hashlib.sha256(pfile.read_bytes()).hexdigest()
             (pdir / 'completion.json').write_text(
-                json.dumps({'success': True, 'prediction_sha256': sha, 'run_identity': fingerprint}),
+                json.dumps({'success': True, 'prediction_sha256': sha}),
                 encoding='utf-8',
             )
             (run_dir / 'temp/logs' / tid).mkdir(parents=True, exist_ok=True)
@@ -150,7 +141,6 @@ class RunCliAndLiveProgressTests(unittest.TestCase):
 
         before_files = sorted(str(p.relative_to(run_dir)) for p in run_dir.rglob('*'))
         scorer = live_progress.LiveScoreCache(root=ROOT, bench_dir=bench)
-        scorer.inputs = inputs
         snap = live_progress.collect_snapshot(run_dir, root=ROOT, live_score=True, scorer=scorer)
         after_files = sorted(str(p.relative_to(run_dir)) for p in run_dir.rglob('*'))
 
@@ -184,32 +174,10 @@ class RunCliAndLiveProgressTests(unittest.TestCase):
         self.assertIn('部分分=1', rendered)
         self.assertIn('零分=1', rendered)
         self.assertIn('只读实时观测·不参与求解', rendered)
-        self.assertIn('Refine 融合得分', rendered)
 
         # Incremental cache hit check (second call reuses cached tuples)
         snap2 = live_progress.collect_snapshot(run_dir, root=ROOT, live_score=True, scorer=scorer)
         self.assertEqual(snap2['scores']['total_score_100'], snap['scores']['total_score_100'])
-
-        import evaluate_run
-        (run_dir / 'exit-code.txt').write_text('1')
-        manifest = json.loads((run_dir / 'run_manifest.json').read_text())
-        manifest['final_policy'] = {}
-        (run_dir / 'run_manifest.json').write_text(json.dumps(manifest))
-        self.assertIsNone(live_progress.collect_snapshot(run_dir, live_score=True, scorer=scorer)['scores'])
-        with self.assertRaises(ValueError):
-            evaluate_run.finalize_run(run_dir, bench_dir=bench, input_root=inputs)
-        manifest['final_policy'] = scorer.policy
-        (run_dir / 'run_manifest.json').write_text(json.dumps(manifest))
-        report = evaluate_run.finalize_run(run_dir, bench_dir=bench, input_root=inputs)
-        self.assertFalse(report['complete'])
-        self.assertEqual(report['verified_count'], 3)
-        self.assertEqual((run_dir / 'final/exit-code.txt').read_text().strip(), '1')
-        partial = live_progress.collect_snapshot(run_dir)
-        self.assertEqual(partial['scores']['mode'], 'partial_evaluation')
-        self.assertEqual(partial['scores']['zero_count'], 3)
-        self.assertEqual(partial['scores']['total_score_100'], sc['total_score_100'])
-        (run_dir / 'exit-code.txt').write_text('0')
-        self.assertIsNone(live_progress.collect_snapshot(run_dir)['scores'])
 
 
 if __name__ == '__main__':

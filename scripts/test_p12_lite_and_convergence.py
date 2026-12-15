@@ -858,9 +858,6 @@ class P12OutputFidelityTests(unittest.TestCase):
             self.assertIn('先判断题型, 分三类:', p14_instr)
             self.assertIn('目标总体与关联顺序', p14_instr)
             self.assertIn('前 N 个位置与前 N 个不同值', p14_instr)
-            self.assertIn('数实体按非空稳定键去重', p14_instr)
-            self.assertIn('多指标最大最小值时每组一行', p14_instr)
-            self.assertNotIn('数实体按非空稳定键去重', lite_instr)
             self.assertLess(len(p14_instr) - len(lite_instr), 220)
 
             solver = generate_solver_scaffold(task)

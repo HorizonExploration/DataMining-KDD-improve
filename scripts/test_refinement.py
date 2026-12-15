@@ -63,16 +63,12 @@ class RefinementTests(unittest.TestCase):
         self.assertIn('exactly one source', result.stderr)
         self.assertFalse((self.base/'out').exists())
 
-    def test_single_task_refinement_is_default_even_without_live_dashboard(self):
-        import os
+    def test_refine_rejects_a_subset_before_loading_credentials(self):
         script = Path(__file__).with_name('run_tasks.sh')
-        result = subprocess.run(['bash', str(script), '--dry-run', '--no-live', 'task_18'],
-                                env=dict(os.environ, KDD_ENV_FILE='.env.example', MODEL_API_KEY=''),
-                                capture_output=True, text=True, cwd=ROOT)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        settings = json.loads(result.stdout)
-        self.assertTrue(settings['refine'])
-        self.assertFalse(settings['live_score'])
+        result = subprocess.run(['bash', str(script), '--dry-run', '--refine', 'task_1'],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('--all', result.stderr)
 
     def test_date_scope(self):
         rows = [['end_date', 'label'], ['2024-02-29', '2024-02-29'], ['2024-02-31', ''],

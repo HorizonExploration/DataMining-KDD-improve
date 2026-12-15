@@ -1,6 +1,6 @@
 # Gemini 工作入口
 
-P16 起默认实时展示与交付 `final/` 单源融合双分，原始仅诊断。进度见[任务清单](../../../intro-plan/optimize-plan/optimization_backlog.csv)，以[实验协议](../S4_EXPERIMENT_PROTOCOL.md)和当次授权为准。P14/P15 提示只作历史复核，不沿用旧运行授权。
+当前采用 P15：原始双评分和退出后可选精修分开记录。进度见[任务清单](../../../intro-plan/optimize-plan/optimization_backlog.csv)，以[实验协议](../S4_EXPERIMENT_PROTOCOL.md)和当次授权为准。P14/P15 提示只作历史复核，不沿用旧运行授权。
 
 | 场景 | 指令 |
 |---|---|

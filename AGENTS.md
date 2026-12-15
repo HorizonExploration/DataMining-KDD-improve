@@ -20,7 +20,7 @@
 | 恢复会话 | P7 | 从已核实的中断点继续，沿用已明确的范围和预算 |
 | 课程交付 | P8 | 对照课件检查材料、实验和贡献说明 |
 
-**研发目标**　P16 固定单源 Refine 交付，同时保留 Lite 运行保护、Solver 提示、关联探查与后处理各自的诊断边界。复用历史参照，不重跑全量 B0。禁止恢复语义自动改答或把领域后处理并入在线求解。
+**研发目标**　P15 分开验收原始求解与可选的单源 Refine，同时保留 Lite 运行保护、Solver 提示、关联探查与后处理各自的诊断边界。复用历史参照，不重跑全量 B0。禁止恢复语义自动改答或把领域后处理并入在线求解。
 
 **判断依据**　先查源码、真实调用路径、运行产物和反例。计划与记忆可能过期。发现重复建设、依赖不合理或更简单的实现时，说明证据、影响和验证办法，按最小可回滚范围调整。优先复用现有工具和已有模型交互。每项重要能力应能单独关闭，便于对照。
 
@@ -51,11 +51,11 @@
 
 ## 分阶段执行
 
-任务 ID、依赖和进度以 [任务清单](intro-plan/optimize-plan/optimization_backlog.csv) 为索引。从[当前交接](docs/optimization/PROJECT_MEMORY.md)与[实验协议](docs/optimization/S4_EXPERIMENT_PROTOCOL.md)核对 P16 状态。P14/P15 方案仅用于追溯设计，历史指令不授权新调用。
+任务 ID、依赖和进度以 [任务清单](intro-plan/optimize-plan/optimization_backlog.csv) 为索引。从[当前交接](docs/optimization/PROJECT_MEMORY.md)与[实验协议](docs/optimization/S4_EXPERIMENT_PROTOCOL.md)核对 P15 状态。P16 已回退，历史指令不授权新调用。
 
 每项任务先定位根因和最小修改范围，设计正常、异常与反例测试，再实现并接入实际调用链。先跑针对性测试，再跑离线回归，核对开关关闭时的行为、额外请求、任务隔离和复用边界。阶段结束执行 P6，按 P7 记录进度。
 
-复用一个 Solver、任务循环与提交出口。轻量路径不加载重型语义检查，不触发语义修正。保护行序、重复行、前导零、合法 `NA` 和日期语义。完成凭据只证明产物和来源，以 `final/evaluation.json` 中单源 Refine 融合双分作为新实验最终成绩，根目录原始分仅作审计。
+复用一个 Solver、任务循环与提交出口。轻量路径不加载重型语义检查，不触发语义修正。保护行序、重复行、前导零、合法 `NA` 和日期语义。完成凭据只证明产物和来源，原始双分以退出后 `evaluation.json` 为准，单源 Refine 另报同源回放 `single` 双分。
 
 晋级与停止条件见[当前协议](docs/optimization/S4_EXPERIMENT_PROTOCOL.md)。历史记录不构成新授权。
 
@@ -100,7 +100,7 @@ KDD_ENV_FILE=.env.example bash scripts/run_tasks.sh --lite --dry-run --all
 
 更改 DataSpace 官方评测器时，从仓库根目录执行 `(cd DataSpace && python3 -m unittest discover -s evaluation/tests -v)`。更改独立参考基线时，按 [DataSpace 基线说明](DataSpace/baseline/README.md#tests) 安装并运行其测试。
 
-按 [安装与数据准备](docs/SETUP.md) 准备数据、ASR 权重和 FFmpeg。`python scripts/check_environment.py` 检查本地依赖和资产。`scripts/check_model.py` 和 `scripts/run_tasks.sh` 的实际运行会调用模型 API。新实验按启动题单自动融合并评分，`python scripts/evaluate_run.py runs/<实验目录>` 校验并显示最终分。启动、监控和恢复参数见 [运行与断点续跑](docs/加速运行与断点续跑.md)。
+按 [安装与数据准备](docs/SETUP.md) 准备数据、ASR 权重和 FFmpeg。`python scripts/check_environment.py` 检查本地依赖和资产。`scripts/check_model.py` 和 `scripts/run_tasks.sh` 的实际运行会调用模型 API。`python scripts/evaluate_run.py runs/<实验目录>` 写入原始评分。全量可传 `--refine` 做两组对照或退出后单独做五组回放。详见[运行与断点续跑](docs/加速运行与断点续跑.md)。
 
 ## 修改与复现实验
 

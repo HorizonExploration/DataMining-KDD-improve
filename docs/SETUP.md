@@ -64,10 +64,11 @@ bash scripts/run_tasks.sh --lite task_102 --live
 KDD_SOLVER_PROMPT=p14 KDD_JOIN_DIAGNOSTICS=0 KDD_RUN_TIMEOUT=24h bash scripts/run_tasks.sh --lite --all
 ```
 
-保存启动时打印的目录为 `RUN_DIR`。`console.log` 记录进度，`predictions/` 保存原始输出。新实验默认实时展示融合分，退出后自动生成 `final/predictions/` 与 `final/evaluation.json`。确认退出码为 0 且全量凭据齐全后，可用下列命令复核；若 `final/` 缺失，此命令会尝试生成并更新评分，不是只读查询。
+保存启动时打印的目录为 `RUN_DIR`。`console.log` 记录进度，`predictions/` 保存原始输出。确认退出码为 0、60 份有效凭据齐全，再对新运行执行原始评分和五组同源回放。不要覆盖已有产物。
 
 ```bash
 python scripts/evaluate_run.py "$RUN_DIR"
+python scripts/benchmark_replay.py "$RUN_DIR/ablation" "$RUN_DIR"
 ```
 
 只有独立看板和退出后评分器能读 gold，不向 Solver、Refine 或调度决策反馈评分。异常退出时先看[续跑说明](加速运行与断点续跑.md)，不要重写历史归档。

@@ -42,7 +42,6 @@ from output_contract import (
     requested_column_semantics,
 )
 
-SINGLE_STAGES = ('dates', 'evidence', 'projection')
 STAGES = ('dates', 'projection', 'evidence', 'vote', 'video')
 REFINEMENT_POLICY_VERSION = 'p13'
 REFINEMENT_SCHEMA_VERSION = 3
@@ -559,84 +558,6 @@ def read_prediction(run: Path, task: str, identity: str) -> list[list[str]] | No
     return read_verified_prediction(folder, identity).table
 
 
-def refine_table(folder: Path, original: list[list[str]], stages=SINGLE_STAGES):
-    """Run the same ordered, single-source rules for live previews and final submissions."""
-    q = json.loads((folder / 'task.json').read_text(encoding='utf-8'))['question']
-    contract = extract_minimal_contract(q)
-    table = [row.copy() for row in original]
-    changes: list[str] = []
-    change_reasons: list[str] = []
-    unknown_notes: list[str] = []
-    for stage_name in stages:
-        if stage_name == 'dates':
-            new_t, reasons, unknowns = dates_with_audit(q, table)
-        elif stage_name == 'evidence':
-            new_t, reasons, unknowns = evidence_with_audit(q, table, folder / 'context', contract=contract)
-        elif stage_name == 'projection':
-            new_t, reasons, unknowns = projection_with_audit(q, table, contract=contract)
-        else:
-            continue
-        if table != new_t:
-            changes.append(stage_name)
-        change_reasons.extend(reasons)
-        unknown_notes.extend(unknowns)
-        table = new_t
-    return table, changes, change_reasons, unknown_notes
-
-
-def write_prediction(path: Path, table: list[list[str]]) -> None:
-    with path.open('w', newline='', encoding='utf-8') as output:
-        csv.writer(output, lineterminator='\n').writerows(table)
-
-
-def final_policy(root: Path = ROOT) -> dict:
-    return refinement_identity(root, list(SINGLE_STAGES), [])
-
-
-def verify_final(run: Path, report: dict, manifest: dict, *, dest: Path | None = None) -> None:
-    """Reject stale scores when either the source or final CSV changes."""
-    if not manifest:
-        raise ValueError('缺少融合来源清单')
-    dest = dest or run / 'final'
-    replay = json.loads((dest / 'replay.json').read_text(encoding='utf-8'))
-    derived = replay['derived_identity']
-    policy = dict(derived, source_runs=[])
-    tasks = manifest['tasks']
-    identity = digest_json(manifest['identity'])
-    exit_code = int((run / 'exit-code.txt').read_text())
-    count = sum(bool(item) for item in replay['tasks'].values())
-    if (identity != manifest['identity_sha256'] or report['manifest_identity_sha256'] != identity
-            or report['score_basis'] != 'refine_single' or set(report['prediction_hashes']) != set(tasks)
-            or report['verified_count'] != count or set(replay['tasks']) != set(tasks)
-            or report['complete'] != (exit_code == 0 and count == len(tasks))
-            or report['evaluators'] != manifest['identity'].get('evaluators', report['evaluators'])
-            or report['predictions_sha256'] != digest_json(report['prediction_hashes'])
-            or report['derived_identity_sha256'] != digest_json(derived)
-            or report['derived_identity_sha256'] != replay['derived_identity_sha256']
-            or manifest.get('final_policy', policy) != policy
-            or len(derived['source_runs']) != 1 or derived['source_runs'][0]['identity_sha256'] != identity
-            or derived['source_runs'][0]['exit_code'] != exit_code):
-        raise ValueError('融合评分来源或策略不符')
-    hashes = {}
-    for tid in tasks:
-        item = replay['tasks'][tid] or {}
-        path = dest / 'predictions' / tid / 'prediction.csv'
-        checksum = file_digest(path) if path.is_file() else None
-        if checksum != report['prediction_hashes'][tid] or checksum != item.get('sha256'):
-            raise ValueError(f'融合预测有变动: {tid}')
-        original = run / 'predictions' / tid / 'prediction.csv'
-        if item:
-            verified = read_verified_prediction(original.parent, identity,
-                                                require_validation=derived['source_runs'][0]['validation_required'])
-            hashes[tid] = verified.sha256
-            if verified.sha256 != item['input_prediction_sha256']:
-                raise ValueError(f'原始预测有变动: {tid}')
-        else:
-            hashes[tid] = file_digest(original) if original.is_file() else None
-    if digest_json(hashes) != report['raw_predictions_sha256']:
-        raise ValueError('原始预测指纹不符')
-
-
 def generate(
     runs: list[Path],
     dest: Path,
@@ -688,6 +609,8 @@ def generate(
     audit: dict[str, Any] = {}
     for task in ids:
         folder = in_root / task
+        q = json.loads((folder / 'task.json').read_text(encoding='utf-8'))['question']
+        contract = extract_minimal_contract(q)
         candidates: list[tuple[str, list[list[str]], list[str]]] = []
         cand_meta: list[dict[str, Any]] = []
         for run, source_meta in zip(runs, source_run_records):
@@ -699,12 +622,29 @@ def generate(
                                                 require_validation=source_meta['validation_required'])
             table = verified.table
             source_hashes[run][task] = verified.sha256
-            table, changes, change_reasons, unknown_notes = refine_table(folder, table, stages)
+            orig_table = [row.copy() for row in table]
+            changes: list[str] = []
+            change_reasons: list[str] = []
+            unknown_notes: list[str] = []
+            for stage_name in stages:
+                if stage_name == 'dates':
+                    new_t, reasons, unknowns = dates_with_audit(q, table)
+                elif stage_name == 'evidence':
+                    new_t, reasons, unknowns = evidence_with_audit(q, table, folder / 'context', contract=contract)
+                elif stage_name == 'projection':
+                    new_t, reasons, unknowns = projection_with_audit(q, table, contract=contract)
+                else:
+                    continue
+                if table != new_t:
+                    changes.append(stage_name)
+                change_reasons.extend(reasons)
+                unknown_notes.extend(unknowns)
+                table = new_t
             candidates.append((run.name, table, changes))
             cand_meta.append({
                 'input_prediction_sha256': verified.sha256,
                 'validation_verified': 'validation.json' in verified.files,
-                'changed': table != verified.table,
+                'changed': table != orig_table,
                 'change_reasons': change_reasons,
                 'unknown_notes': unknown_notes,
             })
@@ -714,7 +654,6 @@ def generate(
         idx = vote(candidates, minimum) if 'vote' in stages else 0
         original = idx
         if 'video' in stages:
-            q = json.loads((folder / 'task.json').read_text(encoding='utf-8'))['question']
             idx = video_choice(q, candidates, runs, task, idx)
         source, table, changes = candidates[idx]
         meta = dict(cand_meta[idx])
@@ -728,7 +667,8 @@ def generate(
             meta['changed'] = True
         output = dest / 'predictions' / task / 'prediction.csv'
         output.parent.mkdir(parents=True)
-        write_prediction(output, table)
+        with output.open('w', newline='', encoding='utf-8') as f:
+            csv.writer(f, lineterminator='\n').writerows(table)
         out_sha = hashlib.sha256(output.read_bytes()).hexdigest()
         audit[task] = {
             'source': source,

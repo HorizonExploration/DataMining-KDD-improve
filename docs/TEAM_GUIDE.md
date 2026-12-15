@@ -50,7 +50,7 @@ KDD_ENV_FILE=.env.example python scripts/test_check_model.py
 
 上述命令仅检查模拟预检，不需要数据或密钥。按 [SETUP](SETUP.md) 准备公开输入后再运行 `KDD_ENV_FILE=.env.example bash scripts/test_offline.sh`。历史回放还需要本机对应归档。
 
-按 [研发清单](../intro-plan/optimize-plan/optimization_backlog.csv)分工。运行负责人维护 Lite 收敛与提交，数据负责人追踪文档原值和缺段，Solver 负责人核对关联粒度与输出顺序，Refine 负责人复核同源五组回放。复用历史参照，不重跑全量 B0。按[现行协议](optimization/S4_EXPERIMENT_PROTOCOL.md)用 `final/evaluation.json` 报告单源融合最终成绩，另附根目录原始分诊断。
+按 [研发清单](../intro-plan/optimize-plan/optimization_backlog.csv)分工。运行负责人维护 Lite 收敛与提交，数据负责人追踪文档原值和缺段，Solver 负责人核对关联粒度与输出顺序，Refine 负责人复核同源五组回放。复用历史参照，不重跑全量 B0。按[现行协议](optimization/S4_EXPERIMENT_PROTOCOL.md)分开报告原始双分和同源 `single` 双分。
 
 要执行真实实验，再按SETUP下载资源并填写本机 `.env`：
 
@@ -92,7 +92,7 @@ KDD_SOLVER_PROMPT=p14 KDD_RUN_TIMEOUT=24h bash scripts/run_tasks.sh --lite --all
 
 ## 讨论成绩时应保持的口径
 
-- P15（R6）是最近一次完成的独立全量：原始 75.7608 / 35 题，融合 85.3610 / 46 题。二者使用同一组预测。P16 中断于 12/60，不能把看板分当成全量成绩。
+- P15（R6）是最近一次完成的独立全量：原始 75.7608 / 35 题，融合 85.3610 / 46 题。二者使用同一组预测。P16 恢复后融合 82.2223 / 42 题，含 12 份复用预测，已回退。
 - 10 月共享基线为 78.9027/100，官方通过 40/60。它与近期实验的模型、缓存及复用条件不同。
 - 10 月课程分布为 36 题满分、15 题部分分、9 题零分。原始 33 份 plus 输出加 27 份 max 补跑，属于混合模型恢复实验。
 - 最后26题补跑用时71分29秒；完整调试日历跨度约10小时51分钟。不能将71分钟当成从零60题的运行时间。
@@ -101,4 +101,4 @@ KDD_SOLVER_PROMPT=p14 KDD_RUN_TIMEOUT=24h bash scripts/run_tasks.sh --lite --all
 
 ## 负责人可以发给团队的说明
 
-> 先读 README 和实验记录，分析分数用 P15 逐题 CSV。新运行统一提交单源融合结果，附原始诊断。模型令牌、完整运行目录、预检回执及原始日志留在本机；继续实验先确认授权、配额和运行身份。
+> 先读 README 和实验记录，分析分数用 P15 逐题 CSV。原始评分与可选精修回放分开交付。模型令牌、完整运行目录、预检回执及原始日志留在本机；继续实验先确认授权、配额和运行身份。

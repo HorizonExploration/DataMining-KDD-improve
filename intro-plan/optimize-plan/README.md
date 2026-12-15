@@ -1,6 +1,6 @@
-# P16 单源融合与实验交接
+# P15 联合候选与实验交接
 
-先看[交接摘要](../../docs/optimization/PROJECT_MEMORY.md)和[任务清单](optimization_backlog.csv)。P15 联合全量已完成；P16 运行中断，不自动续跑。当前交付以通过校验的 `final/` 为准，根目录原始成绩仅用于诊断。
+先看[交接摘要](../../docs/optimization/PROJECT_MEMORY.md)和[任务清单](optimization_backlog.csv)。当前以 P15 独立全量为基准，原始双评分和同源五组回放分别记录。P16 已回退，历史运行只作审计。
 
 - [Lite 与 Champion 审计](../../docs/optimization/P13_LITE_VS_CHAMPION_AUDIT.md)及 [P14 执行方案](Baseline优化修改总方案.md)解释求解边界。
 - [P15 预处理保真与提分验证](P15-预处理保真与提分验证.md)记录预处理设计。[联合候选逐题成绩](../../results/p15_full_1215_0016_72895/scores.csv)不能用于单模块归因。

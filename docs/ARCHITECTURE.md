@@ -10,8 +10,9 @@ flowchart TD
     E --> F
     F --> G[数据探索 / DuckDB / solver.py]
     G --> H[prediction.csv + 完成凭据]
-    H --> I[单源 Refine：日期、源表核对、投影]
-    I --> J[实时只读预览 / 退出后最终双评分]
+    H --> J[可选实时原始分 / 退出后原始双评分]
+    H --> I[可选离线 Refine：日期、源表核对、投影]
+    I --> K[派生预测与双评分]
 ```
 
 ## 核心入口
@@ -29,9 +30,9 @@ flowchart TD
 | `tools_v2/run_state.py` | 源码、输入、模型、质量配置、双评分器指纹、`lite` 轻量结构校验 `validate_prediction_structural` 与完成凭据 |
 | `doc_tools/doc_prepare.py` | 文档抽取、缓存使用和结构化表生成 |
 | `video/frame_html_tool.py` | 视频截图转版面文本，继承任务模型与线程上下文 |
-| `scripts/run_tasks.sh` / `live_progress.py` / `check_model.py` | 实验入口、独立看板、双路预检；`--live-score` 和 `--refine` 仅为兼容参数 |
+| `scripts/run_tasks.sh` / `live_progress.py` / `check_model.py` | 实验入口、独立看板、双路预检；`--live-score` 预览原始分，`--refine` 仅用于全量退出后对照 |
 | `scripts/refine_predictions.py` / `source_checks.py` / `output_contract.py` | 确定性单源处理：日期 → 来源证据 → 投影。只读任务上下文，不使用模型或评分反馈 |
-| `scripts/evaluate_run.py` / `compare_runs.py` / `benchmark_replay.py` | 退出后固定快照双评分；新运行默认比较融合结果，`compare_runs.py --raw` 仅作原始诊断。五组消融独立输出 |
+| `scripts/evaluate_run.py` / `compare_runs.py` / `benchmark_replay.py` | 退出后固定快照双评分；`compare_runs.py` 比较原始结果，`benchmark_replay.py` 按独立目录输出同源消融 |
 | `scripts/diagnose_doc_extraction.py` / `check_responses.py` | 只读上游文档抽取诊断（跳过/稀疏/失败/已证漏段/来源不足）与历史日志路由异常巡检 |
 
 表中 `tools_v2/`、`doc_tools/`、`video/` 相对 `champion/src/data_agent_baseline/`，`scripts/` 相对仓库根目录。
@@ -39,7 +40,7 @@ flowchart TD
 ## 在线与离线边界
 
 - B0 与 Lite 共享任务循环。Lite 按模型轮计算停滞，工具定义保持静态。`run_solver` 清理上一次候选，Lite 将成功执行的脚本和 CSV 哈希绑定到提交检查。视频直接写表单独标注，结构通过不代表业务正确。
-- `scripts/output_contract.py` 仅供离线 Refine 识别目标列与保护列。它与规则脚本进入派生身份，改动不改变在线源码指纹。所有题集共用 `refine_table` 和 `score_snapshot`。看板在临时目录计分，退出后原子发布 `final/`。根目录原始分用于诊断，不回流 Agent。
+- `scripts/output_contract.py` 仅供离线 Refine 识别目标列与保护列。它与规则脚本进入派生身份，改动不改变在线源码指纹。原始结果与精修结果分别保存，均不将评分反馈给 Agent。
 - 文档抽取在 `doc_tools/fanout_struct.py` 保护原始日期、缺失标记和金额单位，转换失败保留原值并避免错误复用。`scripts/diagnose_doc_extraction.py` 只读诊断，不能据此修改预测。
 - 研发状态见[任务清单](../intro-plan/optimize-plan/optimization_backlog.csv)，验收见[实验协议](optimization/S4_EXPERIMENT_PROTOCOL.md)。
 

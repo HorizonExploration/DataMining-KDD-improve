@@ -437,36 +437,6 @@ class ProductionMatrixE2ETests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(der_eval['course_score_100'], 100.0, places=4)
         self.assertEqual(der_eval['official_task_accuracy'], 1.0)
 
-        import live_progress
-        from compare_runs import compare_runs
-        exit_path = run_dir / 'exit-code.txt'
-        exit_path.unlink()
-        observer = live_progress.LiveScoreCache(root=ROOT, bench_dir=bench)
-        observer.inputs = in_dir
-        live = live_progress.collect_snapshot(run_dir, live_score=True, scorer=observer)
-        self.assertEqual(live['scores']['total_score_100'], 100.0)
-        self.assertFalse((run_dir / 'final').exists())
-        exit_path.write_text('0')
-        final = evaluate_run.finalize_run(run_dir, bench_dir=bench, input_root=in_dir)
-        self.assertTrue(final['complete'])
-        self.assertEqual(final['prediction_hashes'], der_eval['prediction_hashes'])
-        self.assertEqual(raw_pred.read_bytes(), raw_bytes_before)
-        self.assertEqual(final['raw_course_score_100'], raw_eval['course_score_100'])
-        snapshot = live_progress.collect_snapshot(run_dir)
-        self.assertEqual(snapshot['scores']['mode'], 'formal_evaluation')
-        self.assertEqual(snapshot['scores']['total_score_100'], live['scores']['total_score_100'])
-        summary = compare_runs(run_dir, run_dir, self.root / 'final_comparison')
-        self.assertEqual(summary['score_basis'], 'refine_single')
-        self.assertEqual(summary['metrics']['base_course_score_100'], 100.0)
-        with self.assertRaises(ValueError):
-            evaluate_run.finalize_run(run_dir, bench_dir=bench, input_root=in_dir)
-        (run_dir / 'final/predictions' / tid / 'prediction.csv').write_text('tampered\n')
-        self.assertIsNone(live_progress.collect_snapshot(run_dir)['scores'])
-        with self.assertRaises(ValueError):
-            compare_runs(run_dir, run_dir, self.root / 'tampered')
-        (out_base / tid / 'completion.json').unlink()
-        self.assertEqual(live_progress.collect_snapshot(run_dir)['completed'], 0)
-
     async def test_p14_07_output_boundary_sql_and_video_direct_exits(self):
         from tools_v2.run_solver_tool import _inspect_prediction
         tid = 'task_boundary'

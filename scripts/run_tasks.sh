@@ -3,8 +3,10 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
 DRY_RUN=0
+REFINE=0
 FAST=0
-LIVE=1
+LIVE=0
+LIVE_SCORE=0
 PRESET=''
 TASK_SET_FLAG=''
 CUSTOM_NAME=''
@@ -19,7 +21,7 @@ print_usage() {
 常用简化命令：
   bash scripts/run_tasks.sh --lite --focus14 --live-score       # 一键启动 lite 14 题定向验证 + 实时进度/得分看板
   bash scripts/run_tasks.sh --lite --all --live-score           # 一键启动 lite 60 题全量 + 实时进度/得分看板
-  bash scripts/run_tasks.sh --lite --all --no-live              # 只在退出后显示融合结果
+  bash scripts/run_tasks.sh --lite --all --refine --live-score  # Lite 60 题全量 + 退出后确定性精修对照
   bash scripts/run_tasks.sh --lite --all --name round5 --dry-run # 预览 lite 实验目录与参数（不消耗额度）
 
 选项：
@@ -31,9 +33,8 @@ print_usage() {
   --smoke6           运行 6 题冒烟集
   --name TAG         自定义实验名（如 round4 -> runs/round4_1214_0325_<pid>）
   --live             终端实时滚动显示进度条看板（完整日志同时保存至 console.log）
-  --live-score       实时显示已验证预测的融合双评分（默认）
-  --no-live          关闭看板，保留退出后的融合评分
-  --refine           兼容旧命令，所有题集默认执行单源 Refine
+  --live-score       在看板上实时只读观测总分、官方通过与满分/部分分/零分分布（自动启用 --live）
+  --refine           全量退出后自动执行确定性后处理并输出 raw vs single 对照（仅限 --all）
   --dry-run          仅预览生效配置与目标目录名，不调用模型
   --fast             提高同配置并发上限
   --resume RUN_DIR   从已有实验目录续跑未完成或校验失败的任务
@@ -53,9 +54,9 @@ while [[ "$#" -gt 0 ]]; do
         --name)
             [[ "$#" -ge 2 ]] || { echo '--name 需要实验名称标签' >&2; exit 2; }
             CUSTOM_NAME="$2"; shift 2 ;;
-        --live|--live-score) LIVE=1; shift ;;
-        --no-live) LIVE=0; shift ;;
-        --refine) shift ;;
+        --live) LIVE=1; shift ;;
+        --live-score) LIVE=1; LIVE_SCORE=1; shift ;;
+        --refine) REFINE=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         --fast) FAST=1; shift ;;
         --resume)
@@ -70,7 +71,14 @@ if [[ -n "$CUSTOM_NAME" && ! "$CUSTOM_NAME" =~ ^[A-Za-z0-9_-]{1,40}$ ]]; then
     echo '--name 仅允许 1~40 位字母、数字、下划线或短横线' >&2
     exit 2
 fi
-export PYTHONUNBUFFERED=1
+if [[ "$REFINE" == 1 ]]; then
+    if [[ "$#" != 1 || "${1:-}" != '--all' ]]; then
+        echo '--refine 仅用于 --all 全量评测' >&2
+        exit 2
+    fi
+    export KDD_RUN_TIMEOUT="${KDD_RUN_TIMEOUT:-24h}"
+    export PYTHONUNBUFFERED=1
+fi
 
 USER_HAS_CACHE_DIR=0
 if [[ -n "${KDD_DOC_CACHE_DIR:-}" ]]; then
@@ -217,10 +225,12 @@ PY
 
 if [[ "$DRY_RUN" == 1 ]]; then
     KDD_FAST_PREVIEW="$FAST" \
+    KDD_REFINE_PREVIEW="$REFINE" \
     KDD_RESUME_PREVIEW="$RESUME_FROM" \
     KDD_PRESET_PREVIEW="$PRESET" \
     KDD_TASK_SET_PREVIEW="${TASK_SET_FLAG:-custom}" \
     KDD_LIVE_PREVIEW="$LIVE" \
+    KDD_LIVE_SCORE_PREVIEW="$LIVE_SCORE" \
     python - "${CHECK_TASK_ARGS[@]}" <<'PY'
 import json, os, sys
 from pathlib import Path
@@ -238,10 +248,9 @@ out = {
     'tasks': tasks,
     **preview,
     'fast': os.environ['KDD_FAST_PREVIEW'] == '1',
-    'refine': True,
-    'score_basis': 'refine_single',
+    'refine': os.environ['KDD_REFINE_PREVIEW'] == '1',
     'live': os.environ['KDD_LIVE_PREVIEW'] == '1',
-    'live_score': os.environ['KDD_LIVE_PREVIEW'] == '1',
+    'live_score': os.environ['KDD_LIVE_SCORE_PREVIEW'] == '1',
     'resume_from': os.environ['KDD_RESUME_PREVIEW'] or None,
 }
 print(json.dumps(out, ensure_ascii=False, indent=2))
@@ -278,7 +287,7 @@ cd "$KDD_ROOT/champion"
     printf 'MODEL_HTTP_TRANSPORT_RETRIES=%s\n' "$MODEL_HTTP_TRANSPORT_RETRIES"
     printf 'KDD_DOC_CACHE_MODE=%s\nKDD_DOC_CACHE_DIR=%s\nFAST=%s\nRESUME_FROM=%s\n' \
         "$KDD_DOC_CACHE_MODE" "$KDD_DOC_CACHE_DIR" "$FAST" "$RESUME_FROM"
-    printf 'REFINE=1\nSCORE_BASIS=refine_single\nPRESET=%s\n' "$PRESET"
+    printf 'REFINE=%s\nPRESET=%s\n' "$REFINE" "$PRESET"
     printf 'KDD_SOLVER_PROMPT=%s\nKDD_JOIN_DIAGNOSTICS=%s\n' "$KDD_SOLVER_PROMPT" "$KDD_JOIN_DIAGNOSTICS"
     printf 'KDD_QUALITY_FEATURES=%s\nKDD_REPAIR_LIMIT=%s\n' \
         "${KDD_QUALITY_FEATURES:-}" "${KDD_REPAIR_LIMIT:-0}"
@@ -301,7 +310,11 @@ if [[ -n "$PENDING_TASKS" ]]; then
         timeout "${KDD_RUN_TIMEOUT:-$DEFAULT_TIMEOUT}" python src/data_agent_baseline/zz_agent_v2.py \
             --only-tasks "$PENDING_TASKS" --max-parallel "$MAX_PARALLEL" > "$RUN_DIR/console.log" 2>&1 &
         AGENT_PID=$!
-        python "$KDD_ROOT/scripts/live_progress.py" "$RUN_DIR" --watch --live-score &
+        LIVE_ARGS=("$RUN_DIR" --watch)
+        if [[ "$LIVE_SCORE" == 1 ]]; then
+            LIVE_ARGS+=(--live-score)
+        fi
+        python "$KDD_ROOT/scripts/live_progress.py" "${LIVE_ARGS[@]}" || true &
         WATCH_PID=$!
         trap 'kill "$WATCH_PID" "$AGENT_PID" 2>/dev/null || true' INT TERM
         wait "$AGENT_PID"
@@ -325,12 +338,26 @@ if [[ "$STATUS" == 0 && "$OUTPUT_STATUS" != 0 ]]; then
 fi
 set -e
 printf '%s\n' "$STATUS" > "$RUN_DIR/exit-code.txt"
-FINAL_STATUS=0
-python "$KDD_ROOT/scripts/evaluate_run.py" "$RUN_DIR" --finalize || FINAL_STATUS=$?
-if [[ "$LIVE" == 1 && -f "$RUN_DIR/final/evaluation.json" ]]; then
-    python "$KDD_ROOT/scripts/live_progress.py" "$RUN_DIR" || true
+if [[ "$LIVE" == 1 ]]; then
+    FINAL_LIVE_ARGS=("$RUN_DIR")
+    if [[ "$LIVE_SCORE" == 1 ]]; then
+        FINAL_LIVE_ARGS+=(--live-score)
+    fi
+    python "$KDD_ROOT/scripts/live_progress.py" "${FINAL_LIVE_ARGS[@]}" || true
 fi
-if [[ "$STATUS" != 0 ]]; then
-    exit "$STATUS"
+if [[ "$REFINE" == 1 ]]; then
+    if [[ "$STATUS" != 0 ]]; then
+        echo "推理或完整性检查未通过。下方按 60 题计分，缺失或无凭据的预测计零。" >&2
+        echo "续跑时使用 --resume $RUN_DIR --refine --all" >&2
+    fi
+    COMPARE_STATUS=0
+    python "$KDD_ROOT/scripts/benchmark_replay.py" --compare-only "$RUN_DIR/comparison" "$RUN_DIR" || COMPARE_STATUS=$?
+    if [[ "$STATUS" == 0 ]]; then
+        STATUS=$COMPARE_STATUS
+    fi
+    [[ -f "$RUN_DIR/comparison/summary.json" ]] || exit "$STATUS"
+    echo "评分汇总 $RUN_DIR/comparison/summary.json"
+    echo "逐题对照 $RUN_DIR/comparison/scores.csv"
+    echo "优化预测 $RUN_DIR/comparison/single/predictions"
 fi
-exit "$FINAL_STATUS"
+exit "$STATUS"

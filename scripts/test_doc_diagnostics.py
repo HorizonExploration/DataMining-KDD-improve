@@ -3,14 +3,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 from diagnose_doc_extraction import diagnose_task_doc_extraction
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'champion/src/data_agent_baseline'))
 
 
 def _write_sqlite_table(db_path: Path, table_name: str, rows: list[tuple[str, str]]) -> None:
@@ -502,40 +499,6 @@ class DocExtractionDiagnosticTests(unittest.TestCase):
         self.assertTrue(by_stem['keep_tbl']['evidence']['used_in_solver_sql'])
         self.assertEqual(by_stem['true_skip']['status'], 'skipped_by_relevance')
         self.assertFalse(by_stem['true_skip']['evidence']['relevance_conflict'])
-
-    def test_normalize_amounts_with_placeholders_and_units(self):
-        import asyncio
-        from unittest.mock import patch
-        from doc_tools.fanout_struct import apply_column_normalize, generate_transforms, _validate_normalized_value
-
-        spec = {'doc_meaning': '金额，单位百万元', 'task_meaning': '数值，单位百万元'}
-        raw = ['1,200.50 百万元', '33百万元', 'NaN', '不适用', 'NA', 'NULL', '', '未明确']
-        rows = [{'amount': value} for value in raw]
-        plan = {'schema': {'amount': spec}, 'column_normalize': {'amount': {'target_format': '纯数值'}}}
-        with patch('doc_tools.fanout_struct._gen_transform_for_col') as generate:
-            self.assertEqual(asyncio.run(generate_transforms(plan, rows, ['amount'])), {})
-            generate.assert_not_awaited()
-        plan['column_normalize']['amount']['target_format'] = '换算为纯数值，单位元'
-        self.assertEqual(apply_column_normalize(plan, rows, ['amount'], {})[0], rows)
-        plan['column_normalize']['amount']['target_format'] = '纯数值'
-        for transforms in ({}, {'amount': 'def transform(s): return s.replace(",", "")'}):
-            result, stats = apply_column_normalize(plan, rows, ['amount'], transforms)
-            self.assertEqual([row['amount'] for row in result], ['1200.50', '33', *raw[2:]])
-            self.assertEqual(stats['amount']['skipped_null'], 6)
-            self.assertEqual(stats['amount']['failed'], 0)
-        self.assertEqual([row['amount'] for row in rows], raw)
-        for target in ('数值，单位元', '数值，单位百万元，保留单位', '编号，单位百万元', '金额，单位百万元/人'):
-            spec['task_meaning'] = target
-            self.assertEqual(apply_column_normalize(plan, rows, ['amount'], {})[0], rows)
-        self.assertEqual(_validate_normalized_value('approximately 1.5 million', '1500000'), 'numeric_qualifier_lost')
-        self.assertEqual(_validate_normalized_value('超过500万元', '500'), 'numeric_qualifier_lost')
-        self.assertEqual(_validate_normalized_value('12', ''), 'value_erased')
-        mixed = [{'amount': value} for value in ('NaN', '1,000', '5,200')]
-        spec['task_meaning'] = '金额，单位百万元'
-        for transforms in ({}, {'amount': 'def transform(s): return str(int(s.replace(",", "")))'}):
-            result, stats = apply_column_normalize(plan, mixed, ['amount'], transforms)
-            self.assertEqual([row['amount'] for row in result], ['NaN', '1000', '5200'])
-            self.assertEqual(stats['amount']['failed'], 0)
 
     def test_p15_02_and_p15_04_numeric_commas_and_datasource_runtime(self):
         import sys
