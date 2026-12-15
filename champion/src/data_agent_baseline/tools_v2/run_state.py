@@ -58,6 +58,64 @@ def valid_csv(path: Path) -> bool:
         return False
 
 
+def validate_prediction_structural(
+    prediction_path: Path,
+    val_path: Path,
+    *,
+    task_id: str = '',
+    source_info: dict | None = None,
+) -> tuple[dict, str]:
+    """Lightweight structural CSV validation for *lite* mode with zero semantic/NLP dependencies.
+
+    Checks strict CSV readability, non-empty header, consistent column widths, and binds
+    the prediction SHA-256 into ``val_path``. Zero data rows and literal ``0`` counts are valid.
+    Never claims semantic validation pass (uses ``structural_pass`` / ``structural_fail``).
+    """
+    raw = b''
+    sha256 = ''
+    csv_ok = False
+    columns: list[str] = []
+    row_count = 0
+    col_count = 0
+    error_msg = ''
+    try:
+        raw = Path(prediction_path).read_bytes()
+        sha256 = hashlib.sha256(raw).hexdigest()
+        table = list(csv.reader(io.StringIO(raw.decode('utf-8-sig'), newline=''), strict=True))
+        if not table or not table[0]:
+            error_msg = 'empty_csv_or_missing_header'
+        else:
+            header = [str(c) for c in table[0]]
+            col_count = len(header)
+            if any(len(r) != col_count for r in table[1:]):
+                error_msg = 'inconsistent_column_count'
+            else:
+                csv_ok = True
+                columns = header
+                row_count = len(table) - 1
+    except (OSError, UnicodeError, csv.Error) as err:
+        error_msg = f'{type(err).__name__}: {err}'
+
+    report = {
+        'schema_version': 2,
+        'mode': 'lite',
+        'task_id': task_id,
+        'prediction_sha256': sha256,
+        'status': 'structural_pass' if csv_ok else 'structural_fail',
+        'csv_valid': csv_ok,
+        'row_count': row_count,
+        'col_count': col_count,
+        'columns': columns,
+        'source_info': dict(source_info or {}),
+        'hard_fail_count': 0 if csv_ok else 1,
+        'unknown_count': 0,
+        'unresolved': not csv_ok,
+        'error': error_msg,
+    }
+    atomic_json(val_path, report)
+    return report, file_digest(val_path)
+
+
 def run_identity(root: Path) -> dict:
     source = root / 'champion/src'
     files = sorted(source.rglob('*.py'))
@@ -85,6 +143,8 @@ def run_identity(root: Path) -> dict:
     quality = resolve_quality_settings(os.environ)
     configuration = {k: os.environ.get(k, '') for k in keys}
     configuration['KDD_QUALITY_FEATURES'] = quality['features_str']
+    configuration['KDD_SOLVER_PROMPT'] = quality['solver_prompt']
+    configuration['KDD_JOIN_DIAGNOSTICS'] = str(int(quality['join_diagnostics']))
     configuration['KDD_REPAIR_LIMIT'] = str(quality['repair_limit'])
     configuration['KDD_QUALITY_POLICY_VERSION'] = quality['policy_version']
     configuration['KDD_SOLVER_REQUEST_LIMIT'] = os.environ.get('KDD_SOLVER_REQUEST_LIMIT', '80').strip() or '80'

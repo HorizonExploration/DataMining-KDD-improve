@@ -126,7 +126,7 @@ def _render_syntax_error_window(new_text: str, err_line: int, ctx: int = 3) -> s
     return "\n".join(out)
 
 
-def build_edit_solver_tool(task_dir: Path):
+def build_edit_solver_tool(task_dir: Path, *, progress: Any = None):
     """构造绑定到 ``task_dir`` 的 ``edit_solver`` 函数, 传给 ``Tool(...)``."""
     solver_path = _solver_path(task_dir)
 
@@ -188,6 +188,8 @@ def build_edit_solver_tool(task_dir: Path):
             insert_after=insert_after,
         )
         if error is not None:
+            if progress is not None:
+                progress.note_edit_result(success=False)
             return _rewrite_hash_mismatch(error)
 
         # 写入前先做 Python 语法体检; 失败回滚, 把错误位置 + 提示回给 agent.
@@ -196,6 +198,8 @@ def build_edit_solver_tool(task_dir: Path):
         try:
             ast.parse(new_text, filename=str(solver_path))
         except SyntaxError as e:
+            if progress is not None:
+                progress.note_edit_result(success=False)
             err_line = e.lineno or 0
             window = _render_syntax_error_window(new_text, err_line) if err_line else ""
             return (
@@ -215,6 +219,8 @@ def build_edit_solver_tool(task_dir: Path):
             )
 
         solver_path.write_text(new_text)
+        if progress is not None:
+            progress.note_edit_result(success=True, new_text=new_text)
 
         # 回传编辑区域附近的最新 行号:hash 快照, 让 agent 无需 re-read 即可继续编辑,
         # 从根本上消除"凭旧 hash 连续编辑 -> hash mismatch"死循环.

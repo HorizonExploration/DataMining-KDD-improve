@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / 'champion/src/data_agent_baseline'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 
 from tools_v2.artifact_cache import atomic_json, digest_json, document_identity, file_digest
-from tools_v2.quality_config import feature_enabled, parse_quality_features, resolve_quality_settings
+from tools_v2.quality_config import parse_quality_features, resolve_quality_settings
 from tools_v2.run_state import reuse_predictions, run_identity, write_completion
 import resume_current_run
 
@@ -31,43 +31,38 @@ class _Model:
 class QualityIdentityTests(unittest.TestCase):
     def test_parse_and_resolve_defaults_and_validation(self):
         self.assertEqual(parse_quality_features(''), ())
-        self.assertEqual(parse_quality_features(' logic, PROJECTION, logic '), ('projection', 'logic'))
-        with self.assertRaises(ValueError):
-            parse_quality_features('projection,unknown_flag')
-        # repair without check/evidence must be rejected
-        with self.assertRaises(ValueError):
-            resolve_quality_settings({'KDD_QUALITY_FEATURES': 'repair'})
-        # negative repair limit rejected
-        with self.assertRaises(ValueError):
-            resolve_quality_settings({'KDD_QUALITY_FEATURES': 'projection,repair', 'KDD_REPAIR_LIMIT': '-1'})
-
+        self.assertEqual(parse_quality_features(' LITE '), ('lite',))
+        for removed in ('projection', 'logic', 'document', 'fields', 'video', 'repair', 'lite,logic'):
+            with self.subTest(mode=removed), self.assertRaises(ValueError):
+                parse_quality_features(removed)
         off = resolve_quality_settings({})
         self.assertEqual(off['features'], ())
         self.assertEqual(off['features_str'], '')
         self.assertEqual(off['repair_limit'], 0)
 
-        on = resolve_quality_settings({'KDD_QUALITY_FEATURES': 'repair,logic,projection'})
-        self.assertEqual(on['features'], ('projection', 'logic', 'repair'))
-        self.assertEqual(on['features_str'], 'projection,logic,repair')
-        self.assertEqual(on['repair_limit'], 2)
-
-        with patch.dict(os.environ, {'KDD_QUALITY_FEATURES': '', 'KDD_REPAIR_LIMIT': ''}):
-            self.assertFalse(feature_enabled('projection'))
-            self.assertFalse(feature_enabled('repair'))
+    def test_p14_orthogonal_settings_and_identity(self):
+        identities = set()
+        for mode in ('', 'lite'):
+            for prompt in ('champion', 'p13', 'p14'):
+                for diagnostics in ('0', '1'):
+                    settings = dict(KDD_QUALITY_FEATURES=mode, KDD_SOLVER_PROMPT=prompt,
+                                    KDD_JOIN_DIAGNOSTICS=diagnostics, ASR_BACKEND='mock')
+                    with patch.dict(os.environ, settings):
+                        identity = run_identity(ROOT)
+                    for key, expected in settings.items():
+                        self.assertEqual(identity['configuration'][key], expected)
+                    identities.add(digest_json(identity))
+        self.assertEqual(len(identities), 12)
+        for invalid in ({'KDD_SOLVER_PROMPT': 'lite'}, {'KDD_SOLVER_PROMPT': 'p15'}, {'KDD_JOIN_DIAGNOSTICS': '2'}):
+            with self.assertRaises(ValueError):
+                resolve_quality_settings(invalid)
 
     def test_run_identity_and_reuse_reject_switch_mismatch(self):
         with patch.dict(os.environ, {'KDD_QUALITY_FEATURES': '', 'KDD_REPAIR_LIMIT': '', 'ASR_BACKEND': 'mock'}):
             id_off = run_identity(ROOT)
-        with patch.dict(os.environ, {'KDD_QUALITY_FEATURES': 'projection', 'KDD_REPAIR_LIMIT': '', 'ASR_BACKEND': 'mock'}):
-            id_proj = run_identity(ROOT)
-        with patch.dict(os.environ, {'KDD_QUALITY_FEATURES': 'projection,repair', 'KDD_REPAIR_LIMIT': '2', 'ASR_BACKEND': 'mock'}):
-            id_rep2 = run_identity(ROOT)
-        with patch.dict(os.environ, {'KDD_QUALITY_FEATURES': 'projection,repair', 'KDD_REPAIR_LIMIT': '1', 'ASR_BACKEND': 'mock'}):
-            id_rep1 = run_identity(ROOT)
-
-        self.assertNotEqual(digest_json(id_off), digest_json(id_proj))
-        self.assertNotEqual(digest_json(id_proj), digest_json(id_rep2))
-        self.assertNotEqual(digest_json(id_rep2), digest_json(id_rep1))
+        with patch.dict(os.environ, {'KDD_QUALITY_FEATURES': 'lite', 'KDD_REPAIR_LIMIT': '', 'ASR_BACKEND': 'mock'}):
+            id_lite = run_identity(ROOT)
+        self.assertNotEqual(digest_json(id_off), digest_json(id_lite))
 
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
@@ -83,7 +78,7 @@ class QualityIdentityTests(unittest.TestCase):
             self.assertEqual(reused, ['task_10'])
             # Different quality switch fails strict reuse
             with self.assertRaises(ValueError):
-                reuse_predictions(dst, src, id_proj, ['task_10'])
+                reuse_predictions(dst, src, id_lite, ['task_10'])
 
     def test_import_equivalent_trial_rejects_quality_switch_mismatch(self):
         with tempfile.TemporaryDirectory() as td:
@@ -96,40 +91,36 @@ class QualityIdentityTests(unittest.TestCase):
 
             with patch.dict(os.environ, {'KDD_QUALITY_FEATURES': '', 'KDD_REPAIR_LIMIT': '', 'ASR_BACKEND': 'mock'}):
                 id_off = run_identity(ROOT)
-            with patch.dict(os.environ, {'KDD_QUALITY_FEATURES': 'projection', 'KDD_REPAIR_LIMIT': '', 'ASR_BACKEND': 'mock'}):
-                id_proj = run_identity(ROOT)
+            with patch.dict(os.environ, {'KDD_QUALITY_FEATURES': 'lite', 'KDD_REPAIR_LIMIT': '', 'ASR_BACKEND': 'mock'}):
+                id_lite = run_identity(ROOT)
 
             write_completion(pred.parent, digest_json(id_off))
             atomic_json(trial / 'run_manifest.json', {'identity': id_off, 'identity_sha256': digest_json(id_off), 'tasks': ['task_44']})
             history = run / 'sessions/s1'
             history.mkdir(parents=True)
             with self.assertRaises(ValueError):
-                resume_current_run.import_equivalent_trial(trial, run, id_proj, digest_json(id_proj), [], history)
+                resume_current_run.import_equivalent_trial(trial, run, id_lite, digest_json(id_lite), [], history)
 
-    def test_doc_cache_identity_stable_for_projection_changes_for_document(self):
+    def test_doc_cache_identity_stable_across_solver_modes(self):
         with tempfile.TemporaryDirectory() as td:
             doc = Path(td) / 'doc.md'
             doc.write_text('hello', encoding='utf-8')
             with patch.dict(os.environ, {'MODEL_VERSION_LABEL': 'v1', 'KDD_QUALITY_FEATURES': ''}):
                 d_off = document_identity(doc, None, _Model(), _Model(), 'v1')
-            with patch.dict(os.environ, {'MODEL_VERSION_LABEL': 'v1', 'KDD_QUALITY_FEATURES': 'projection,logic,fields'}):
-                d_proj = document_identity(doc, None, _Model(), _Model(), 'v1')
-            with patch.dict(os.environ, {'MODEL_VERSION_LABEL': 'v1', 'KDD_QUALITY_FEATURES': 'document'}):
-                d_doc = document_identity(doc, None, _Model(), _Model(), 'v1')
-
-            self.assertEqual(digest_json(d_off), digest_json(d_proj))
-            self.assertNotEqual(digest_json(d_off), digest_json(d_doc))
+            with patch.dict(os.environ, {'MODEL_VERSION_LABEL': 'v1', 'KDD_QUALITY_FEATURES': 'lite'}):
+                d_lite = document_identity(doc, None, _Model(), _Model(), 'v1')
+            self.assertEqual(digest_json(d_off), digest_json(d_lite))
 
     def test_r5_env_precedence_b0_override_and_validation_reuse_consistency(self):
         import subprocess
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            # 1. Explicit KDD_QUALITY_FEATURES="" overrides .env setting KDD_QUALITY_FEATURES=projection
+            # 1. Explicit KDD_QUALITY_FEATURES="" overrides .env setting KDD_QUALITY_FEATURES=lite
             fake_env = tmp / 'test.env'
             fake_env.write_text(
                 'MODEL_API_URL=https://chat.ecnu.edu.cn/open/api/v1\n'
                 'MODEL_NAME=ecnu-plus\n'
-                'KDD_QUALITY_FEATURES=projection,logic\n'
+                'KDD_QUALITY_FEATURES=lite\n'
                 'KDD_REPAIR_LIMIT=0\n',
                 encoding='utf-8',
             )
@@ -154,7 +145,7 @@ class QualityIdentityTests(unittest.TestCase):
             self.assertEqual(dry_ex['solver_thinking'], 'disabled')
 
             # 2. reuse_predictions checks validation_sha256 & prediction_sha256 consistency
-            with patch.dict(os.environ, {'KDD_QUALITY_FEATURES': 'projection', 'ASR_BACKEND': 'mock'}):
+            with patch.dict(os.environ, {'KDD_QUALITY_FEATURES': 'lite', 'ASR_BACKEND': 'mock'}):
                 ident = run_identity(ROOT)
             fp = digest_json(ident)
             src = tmp / 'src'
@@ -196,6 +187,8 @@ class QualityIdentityTests(unittest.TestCase):
         # T5-B: check_model.py, run_tasks.sh, and resume_current_run.py agree on effective model/config
         env_t5b = dict(
             os.environ,
+            KDD_SOLVER_PROMPT='p14',
+            KDD_JOIN_DIAGNOSTICS='1',
             KDD_ENV_FILE=str(ROOT / '.env.example'),
             MODEL_NAME='offline-test',
             KDD_DOC_CACHE_MODE='off',
@@ -221,11 +214,14 @@ class QualityIdentityTests(unittest.TestCase):
             'model', 'video_model', 'api_url', 'solver_thinking', 'profile',
             'nothink_format', 'task_parallel', 'request_concurrency',
             'document_cache', 'quality_features', 'repair_limit',
+            'solver_prompt', 'join_diagnostics',
             'solver_request_limit', 'max_stage_requests',
         ):
             self.assertEqual(d_chk[k], d_run[k], f'mismatch on {k} between check_model & run_tasks')
             self.assertEqual(d_run[k], d_res[k], f'mismatch on {k} between run_tasks & resume')
         self.assertEqual(d_chk['text_model'], 'offline-test')
+        self.assertEqual(d_chk['solver_prompt'], 'p14')
+        self.assertIs(d_chk['join_diagnostics'], True)
 
     def test_c2_resume_timeout_resolution_and_local_subprocess(self):
         import subprocess
@@ -249,17 +245,6 @@ class QualityIdentityTests(unittest.TestCase):
                 capture_output=True, text=True, check=True,
             )
             self.assertEqual(proc.stdout.strip(), 'timeout_ok')
-
-    def test_d5_b5_default_repair_limit_is_two(self):
-        from tools_v2.runtime_config import resolve_runtime_env
-        with tempfile.TemporaryDirectory() as td:
-            res_b5 = resolve_runtime_env(
-                Path(td),
-                {'KDD_QUALITY_FEATURES': 'projection,logic,fields,document,video,repair'},
-            )
-            self.assertEqual(res_b5['KDD_REPAIR_LIMIT'], '2')
-            res_b0 = resolve_runtime_env(Path(td), {'KDD_QUALITY_FEATURES': ''})
-            self.assertEqual(res_b0['KDD_REPAIR_LIMIT'], '0')
 
 
 if __name__ == '__main__':

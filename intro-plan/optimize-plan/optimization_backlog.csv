@@ -1,23 +1,24 @@
 ID,阶段,优先级,任务,依赖ID,主要入口,交付物,验收条件,验证方式,状态,证据与阻塞
-S0-01,S0,P0,冻结基线与复评环境,无,scripts/evaluate_run.py,源码与数据指纹及基线复核记录,临时副本复现78.9027和40/60且原件未变,离线复评,离线验证通过,2026-12-12; main@bb50d52; 临时副本复评78.902667与40/60通过+D4.2评分快照防漂移(test_compare_runs 6/6); 证据: docs/optimization/baseline_freeze_20261212.json
-S0-02,S0,P0,逐题对照与差异校验,S0-01,scripts/compare_runs.py,comparison.csv与summary.json,自比为零且识别范围不一致和缺失评分并核对增减总和,合成报告与历史自比,离线验证通过,2026-12-12; T4+C4+D4.2(test_compare_runs 6/6): 核验public60清单/完整identity/双评分器指纹/快照绑定prediction_hashes与predictions_sha256/零复用，否则强制diagnostic_only
-S0-03,S0,P0,质量开关与严格身份,无,run_state.py及runtime_config.py及prepare_run.py及resume_current_run.py,开关解析与身份测试及统一配置解析,关闭时不增加调用且显式参数优先于.env并跨入口配置一致,离线模拟启动与恢复,离线验证通过,2026-12-12; T5+C2统一三层配置(tools_v2/runtime_config.py)+resolve_run_timeout空值回落24h(test_quality_identity 7/7); 三入口dry-run配置一致
-S1-01,S1,P0,提取带题意依据的最小要求,S0-03,solver_agent.py及output_contract.py,requirements.json与类型定义,能区分计数名单记录分组排名及未知要求,中英文合成题,生产链路离线验证通过,2026-12-12; 离线回归与生产入口集成通过(test_s1_validation 5/5 + test_production_matrix_e2e 8/8)+D3补充!=与<>否定提取; 尚未做真实模型在线验证
-S1-02,S1,P0,列投影与文本保真,S1-01,scaffold_tool.py及run_solver_tool.py及output_finalize.py,最终投影与内部来源映射及原文自检,只移除已确认辅助列且保持行序前导零NA与内部record_id映射不污染CSV,合成CSV及幂等测试,生产链路离线验证通过,2026-12-12; T7补强.projection_provenance.json预投影保留(test_s2_evidence + test_production_matrix_e2e通过); 待S4在线验证
-S1-03,S1,P0,计数空值与粒度验证,S1-01,output_validate.py及explore_tool.py,结构化检查与三层统计校验,区分CSV结构/SQL执行一致性/题意范围证明并保守降级复杂SQL至unknown,临时DuckDB与合成反例,生产链路离线验证通过,2026-12-13 T1+C1+D3及大小写、漏筛选、中文或反例通过；待S4在线验证
-S1-04,S1,P0,统一所有结果提交出口,S1-02|S1-03|S0-02,zz_agent_v2.py及run_state.py,validation.json及凭据摘要,覆盖直接写出异常残留和兜底且代码哈希与最终文件一致,模拟全链与旧凭据测试,生产链路离线验证通过,2026-12-12; commit_task_prediction校验solver_sha256_before+最新stats/extra+validation_sha256一致; 待S4在线验证
-S2-01,S2,P0,候选字段与实体绑定,S1-04,table_profile.py及explore_tool.py及datasource_runtime.py,字段角色候选与选择理由,列换序不改变选择且同名异人与多种简称可区分并保留行内配对,合成多表关联与反例,生产链路离线验证通过,2026-12-12; Solver提示与动态check_prediction_field_pairing在B3/B5通过(test_s2_evidence + test_production_matrix_e2e); 待S4在线验证
-S2-02,S2,P0,打通文档来源与缓存,S1-04,fanout_struct.py及doc_prepare.py及artifact_cache.py,记录键与来源定位及缓存版本,冷读热读来源一致且缺失来源明确降级,模拟文档与缓存失效测试,生产链路离线验证通过,2026-12-12; 冷热sidecar与缺失降级unknown通过(test_s2_evidence); 待S4在线验证
-S2-03,S2,P0,核验关键指标与来源,S2-01|S2-02,doc_evidence.py及output_validate.py,目标记录锁定与冲突诊断,无关记录不误杀当前候选，未确认目标记录保守降级unknown，定位冲突短句,合成原文与投影反例测试,生产链路离线验证通过,2026-12-12; T7收紧目标记录锁定/投影后追踪/无依据不触发硬错误或自动修正(test_s2_evidence + test_production_matrix_e2e); 待S4在线验证
-S3-01,S3,P1,视频作用与样本范围,S2-03,video_result_agent.py及zz_agent_v2.py,帧证据与多维度范围约束,区分规则与展示样本且核验同行数异实体/时间窗口/整库聚合/合法多行明细,模拟视频元数据与反例,生产链路离线验证通过,2026-12-12; T7补全实体/时间/聚合与未知范围合法明细保护(test_s3_repair_and_e2e 7/7 + test_production_matrix_e2e); 待S4在线验证
-S3-02,S3,P0,有界定向修正,S3-01,repair_controller.py及zz_agent_v2.py及model_http.py,repair_history.jsonl与耦合回退与累计预算,异常/取消/超时/恶化时回退CSV与solver.py，跨attempt递减UsageLimits，全异步生命周期墙钟，共享阶段HTTP上限,模拟失败超时并发预算测试,生产链路离线验证通过,2026-12-12; T2+T3+C3修复全轮回退/跨attempt 80→79/StageRequestBudget/预处理阶段wall_clock_exhausted(test_s3_repair_and_e2e + test_production_matrix_e2e); 待S4在线验证
-S3-03,S3,P0,整链回归与兼容性,S3-02,scripts/test_offline.sh及scripts/test_*.py,整链离线测试与B0-B5矩阵,现有与A1-A3/C1-C4/D1-D4/P10回归测试通过且默认全关零额外调用,离线全套测试,离线验证通过,2026-12-14 P10融合重构后bash scripts/test_offline.sh全部13脚本通过(含反例/改写/换序/幂等/派生身份/端到端模拟求解到双评分集成测试)
-S4-01,S4,P0,实验协议与路由预检,S3-03,scripts/check_model.py及runtime_config.py及运行配置,预算硬限说明与能力预检脚本,校验两轮assistant角色与合法finish_reason、逐步路由一致性与准入策略且128x128纯色探针通过,先离线模拟再授权在线,已验收,2026-12-13T00:42:07 登记确认别名后预检PASS(4请求/2.814s/退出码0/verified_alias); 报告: docs/optimization/preflight_reports/model-check-20261213_004207_261932_5a9dea.json
-S4-02,S4,P0,固定子集与分组消融,S4-01,scripts/run_tasks.sh及compare_runs.py,各组子集逐题对照与退化清单,同题同预算含保护样本且跳组只报告组合效果,授权在线子集,已通过晋级60题全量,2026-12-13 D7 B5(runs/subset_20261213_022242_128373) 退出0 覆盖6/6 课程82.0833(vs B0 50.0) 官方4/6(vs 3/6) 零分1(vs 3) 请求287/500 耗时1623.3s; task_18/380翻正 task_196=0.925 task_123退化为0; 已自动启动60题全量
-S4-03,S4,P0,独立全量对照与晋级,S4-02,scripts/evaluate_run.py及compare_runs.py及benchmark_replay.py,独立B5 60题与同源五组离线消融报告,原始B5满足60/60与课程>=80且同步报告官方指标与同源派生消融,授权在线全量与退出后评分,P10离线验收通过待第四轮在线授权,2026-12-14 完成P10多方案融合重构与三轮五组离线回放验收(Iter-1 59.63->68.27/Iter-2 72.86->74.40/Iter-3 71.72->74.47 0退化; 仅离线诊断); 按S4/P9待授权启动新密钥预检->14题B5->独立60题B5->同源五组消融
-S4-04,S4,P0,课程报告与复现交付,S4-03,README.md及实验报告,源码配置预测复现命令结果案例与贡献说明,实验ID一致且可追溯并完成脱敏及行内业务核查,离线复核及人工审阅,待办,依赖S4-03完成
-E-01,按需,P1,恢复与服务故障治理,无,resume_current_run.py及model_http.py,故障复现与最小修复,空续跑不改变文件且错误凭据拒绝并限制重复请求,模拟恢复与持续错误,按需,
-E-02,按需,P2,观测及预处理成本优化,S0-03,timing.py及artifact_cache.py及视频处理链,资源与冷热对照,测量支持优化且缓存可失效并保留模型上下文,资源采样与单因素对照,按需,
-E-03,按需,P2,投票上下文并发或流水线实验,S4-03|E-02,按实测瓶颈选择一个模块,B6单因素实验,质量无回退且目标成本改善并记录负面影响,授权在线消融,按需,
-F6,S4,P0,P10.1 路由与投影保护及来源凭据核验,S4-01,docs/optimization/DECISIONS.md,统一验证与派生来源摘要,三轮五组逐题无退化,反例回归与历史回放,离线验证通过,2026-12-14 D-019 沙箱测试条件见实验记录
-R4-B5,S4,P0,第四轮误修防护和传输恢复,F6,docs/optimization/prompts/P9-B5一次跑完.md,定向14题与独立60题双评分,覆盖完整且全量课程分至少80,离线回归与独立在线实验,待在线验证,2026-12-14 D-019 新密钥待预检与在线验证
+P14-00,P14,P0,统一历史参照,无,benchmark_replay.py,六来源各五组冻结,逐题原始双分与归档相同,360题位及来源指纹,离线通过,2026-12-14 docs/optimization/p14_replay_freeze.json
+P14-01,P14,P0,独立 Lite 保护与策略,P14-00,quality_config.py及solver_agent.py,三轴配置和运行身份,八组身份独立且工具定义不变并可关闭统计,模拟工具和三入口预览,离线通过,2026-12-14 D-026及实验日志含轮询限制
+P14-02,P14,P0,最小提示干预,P14-01,solver_agent.py与zz_agent_v2.py,消息差异表与必要候选,不改参照且不新增固定回合,模拟出站载荷及长度,离线通过,2026-12-14 冻结champion(9849)/p13(9832)并新增独立候选p14(9963)及MockTransport出站校验
+P14-03,P14,P0,追查原值漂移,P14-00,fanout_struct.py与doc_prepare.py,首个漂移点和有证据的修复,日期语义与编号保真,原文到视图及冷热测试,离线通过,2026-12-14 P14-R探针与写表双检季度边界及月末显式日；编号保真；转换失败保留原值并拒绝入缓存
+P14-04,P14,P1,记录与章节完整性,P14-03,diagnose_doc_extraction.py,只读分类与证据,不将自然稀疏判漏段,反例和归档抽样,离线通过,2026-12-14 区分naturally_empty_or_sparse与漏抽并新增_check_provenance_alignment行号键校验
+P14-05,P14,P0,关联覆盖和基数,P14-01,explore_tool.py,范围明确的可选统计,零隐式改写且关闭零额外查询,DuckDB及成本记录,离线通过,2026-12-14 P14-R仅按匹配键判基数；聚合和截断隐藏并表行数；关闭零额外查询
+P14-06,P14,P0,运算顺序和粒度,P14-02|P14-05,solver_agent.py与scaffold_tool.py,最小关系规划候选,保留合法交集与重复及并列,成对反例与实际SQL,离线通过,2026-12-14 p14强化目标总体/join顺序/行与实体粒度及并列;成对DuckDB与MockTransport验证通过
+P14-07,P14,P1,最终关系与排序保真,P14-06,run_solver_tool.py与test_production_matrix_e2e.py,提交反例和离线错误分类,不误删业务列且保留顺序和配对,双出口与逐题双评,离线通过,2026-12-14 P14-R双出口与四类输入摘要；比较器按题导出差异和HTTP计数；R5核对3209次及四道评分分歧
+P14-08,P14,P0,候选离线验收与冻结,P14-04|P14-07,test_offline.sh与benchmark_replay.py,回归证据与小集预登记,原始零漂移且无未解阻断,六源五组与三入口预览,离线通过,2026-12-14 P14-R修订03/05/07及输入摘要；沙箱轮询兼容下110项全通；六来源回放一致；四组13题身份及预算见S4_EXPERIMENT_PROTOCOL.md；原生异步待复测
+P14-08R,P14,P0,共享完整中文日期误拦修复与重新冻结,P14-08,fanout_struct.py及test_doc_diagnostics.py,真假日期回归和四组新身份,805条正确通过且88条错误仍拒绝并保留日期精度及编号,探针与实际写表及冷热查询和原生回归及六源回放,离线通过,2026-12-15 P14-08R已修复;805/805通过且88/88拒绝;13脚本113项全通;六源回放一致;四组新身份已重冻
+P14-09,P14,P0,预检及配对小集,P14-08R,S4_EXPERIMENT_PROTOCOL.md,逐题差异与保护案例,有效完成且保护集无退化,同输入单因素对照,已跳过,2026-12-15 按P15授权跳过四组在线小集直进联合全量(未标为通过)
+P14-10,P14,P0,独立全量与报告,P14-09,run_tasks.sh与evaluate_run.py,原始和派生双评分,覆盖与工程及分数分别验收,公开60题独立空缓存,已并入P15-07执行,2026-12-15 合并为P15联合候选runs/p15_full_1215_0016_72895完成(raw 75.7608/35; single 85.3610/46)
+P15-00,P15,P0,依赖和提分缺口核查,P14-00,五轮抽取产物及评分快照,预处理保真与提分方案,区分共享风险与可独立工作,五轮复核及固定SQL四格对照,离线通过,2026-12-14 见P15方案及实验日志；未改生产代码
+P15-01,P15,P0,校正文档选择诊断,P15-00,diagnose_doc_extraction.py,逐层证据与冲突报告,36个冲突不被单轮否票覆盖且真跳过仍可识别,多轮模拟及只读SQLite交叉核对,离线通过,2026-12-15 修复首轮否票覆盖;R1-R5 mis_skipped=0(检出39例冲突含R5 19例);真实跳过保留
+P15-02,P15,P0,日期金额可查询性,P15-00|P14-08R,fanout_struct.py及doc_prepare.py,固定查询和冷热保真报告,明确语义可查且歧义保留原文不误改,日期金额正反例及筛选排序对照,离线通过,2026-12-15 严格schema显式数值列去千分位兜底覆盖R5 60/67列(保留7个混单位/文本列);DuckDB可筛选排序
+P15-03,P15,P1,文档字段与视频证据追踪,P15-01,诊断脚本与历史视频轨迹,来源到查询的首个差异,区分自然缺值和抽取遗漏及决策错误,同源键字段值比对及时间线复核,离线通过,2026-12-15 核查R5 task_102/300视频已判RECOMPUTE且无源缺值补造依据;不改视频管线
+P15-04,P15,P2,结构化源定向反例,P15-00,datasource_runtime.py,共享加载路径核查,精度与别名等两入口同结果,合成CSV及JSON及SQLite查询,离线通过,2026-12-15 input60零2^53大整数与同名SQLite表及NA字面量;合成一致校验通过不改加载器
+P15-05,P15,P0,同源验证与候选取舍,P15-02|P15-03,固定查询及双评分器,逐题差异及候选或终止结论,可证收益且保护无退化并隔离身份,临时副本与独立反例及离线全套,离线通过,2026-12-15 纳入P14-08R+P15-02兜底(R5 task_389全部27数值列可清洗);原生113项通过;P15-JOINT身份已冻结
+P15-06,P15,P0,单变量预处理小集,P15-05,S4_EXPERIMENT_PROTOCOL.md,预登记与配对报告,双组完整且原始净改善和保护无损,固定Solver与同源对照,已跳过,2026-12-15 按P15授权跳过配对小集直进联合全量(未标为通过)
+P15-07,P15,P0,独立全量和总结,P15-06,run_tasks.sh及benchmark_replay.py,原始及精修双指标与零分清单,工程覆盖与双口径目标分别验收,独立空缓存公开60题,已完成(未全达标),2026-12-15 runs/p15_full_1215_0016_72895退出0(60/60；3262 HTTP);raw 75.7608/35(zero=11)未达标;single 85.3610/46(zero=7)课程达标官方零分未全达标
+P16-01,P16,P0,默认单源融合提交,P15-07,run_tasks.sh及live_progress.py,final目录及融合看板,同题同分并禁止原始回退,R6副本和六源五组回放,离线通过,2026-12-15 D-031及实验日志
+P16-02,P16,P1,缺失标记与同单位金额及查询粒度,P15-07,fanout_struct.py及solver_agent.py,转换保护与p14短提示,保留缺失和混合单位且不重复请求,合成反例及R6留存抽取表,待在线验证,2026-12-15 预处理离线通过;全量中断未能验收新提示
+P16-03,P16,P0,融合全量与恢复核验,P16-01,run_tasks.sh及resume_current_run.py,单源融合产物及退出后双评分,退出0且60题凭据齐全并按协议分别验收,身份与策略及逐题哈希检查,中断待确认,2026-12-15 p16_full_1215_1454_274680退出130；quota_exceeded；有效12/60；未发布final；恢复前确认额度与授权

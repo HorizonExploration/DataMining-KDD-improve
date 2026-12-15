@@ -9,8 +9,11 @@ import unittest
 from pathlib import Path
 
 from refine_predictions import (
+    REFINEMENT_POLICY_VERSION,
     ROOT,
+    classify_rule_category,
     dates,
+    dates_with_audit,
     evidence,
     evidence_with_audit,
     generate,
@@ -24,7 +27,7 @@ from refine_predictions import (
 )
 sys.path.insert(0, str(ROOT / 'champion/src/data_agent_baseline'))
 from tools_v2.artifact_cache import digest_json
-from tools_v2.output_contract import extract_minimal_contract
+from output_contract import extract_minimal_contract
 from source_checks import registration_groups_with_audit
 
 
@@ -60,12 +63,16 @@ class RefinementTests(unittest.TestCase):
         self.assertIn('exactly one source', result.stderr)
         self.assertFalse((self.base/'out').exists())
 
-    def test_refine_rejects_a_subset_before_loading_credentials(self):
+    def test_single_task_refinement_is_default_even_without_live_dashboard(self):
+        import os
         script = Path(__file__).with_name('run_tasks.sh')
-        result = subprocess.run(['bash', str(script), '--dry-run', '--refine', 'task_1'],
-                                capture_output=True, text=True)
-        self.assertEqual(result.returncode, 2)
-        self.assertIn('--all', result.stderr)
+        result = subprocess.run(['bash', str(script), '--dry-run', '--no-live', 'task_18'],
+                                env=dict(os.environ, KDD_ENV_FILE='.env.example', MODEL_API_KEY=''),
+                                capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        settings = json.loads(result.stdout)
+        self.assertTrue(settings['refine'])
+        self.assertFalse(settings['live_score'])
 
     def test_date_scope(self):
         rows = [['end_date', 'label'], ['2024-02-29', '2024-02-29'], ['2024-02-31', ''],
@@ -310,7 +317,7 @@ class RefinementTests(unittest.TestCase):
             [run_dir], out_a, ['dates', 'evidence', 'projection'], 3,
             root=ROOT, tasks_override=['task_syn1'], input_root=in_root,
         )
-        self.assertEqual(info_a['policy_version'], 'p10.1')
+        self.assertEqual(info_a['policy_version'], REFINEMENT_POLICY_VERSION)
         self.assertIn('derived_identity_sha256', info_a)
         self.assertTrue(info_a['derived_identity']['refinement_source_hashes'])
         self.assertTrue(info_a['derived_identity']['shared_dependency_hashes'])
@@ -379,6 +386,212 @@ class RefinementTests(unittest.TestCase):
                 [bad_run], self.base / 'derived_bad', ['dates'], 3,
                 root=ROOT, tasks_override=['task_syn1'], input_root=in_root,
             )
+
+    def test_iter1_security_map_code_collision_chinese_fund_and_mode_label(self):
+        # 1. Swapped numeric-code table must not poison valid SecuAbbr mapping
+        ctx = self.base / 'ctx_code_collision'
+        (ctx / 'csv').mkdir(parents=True)
+        (ctx / 'db').mkdir(parents=True)
+        (ctx / 'csv/swapped.csv').write_text(
+            '中文名称缩写,基金代码,基金简称\n混合A全简,测试A,160505\n混合B全简,测试B,160506\n',
+            encoding='utf-8',
+        )
+        with sqlite3.connect(ctx / 'db/sub_db.sqlite') as con:
+            con.execute('CREATE TABLE funds(基金中文简称 TEXT, 证券简称 TEXT)')
+            con.executemany(
+                'INSERT INTO funds VALUES (?, ?)',
+                [('混合A全简', '测试A'), ('混合B全简', '测试B')],
+            )
+        t_abbr = [['基金中文简称'], ['混合A全简'], ['混合B全简']]
+        res_abbr, reasons_abbr, _ = evidence_with_audit('Which funds qualify?', t_abbr, ctx)
+        self.assertEqual(res_abbr, [['SecuAbbr'], ['测试A'], ['测试B']])
+        self.assertTrue(any('unambiguous_secuabbr_map' in r for r in reasons_abbr))
+
+        # 1b. Genuine text ambiguity must still stay unmapped + unknown
+        ctx_amb = self.base / 'ctx_real_amb'
+        (ctx_amb / 'csv').mkdir(parents=True)
+        (ctx_amb / 'csv/dup.csv').write_text('ChiNameAbbr,SecuAbbr\nDupFund,AliasA\nDupFund,AliasB\n', encoding='utf-8')
+        res_amb, reasons_amb, unk_amb = evidence_with_audit('Which funds qualify?', [['ChiNameAbbr'], ['DupFund']], ctx_amb)
+        self.assertEqual(res_amb, [['ChiNameAbbr'], ['DupFund']])
+        self.assertEqual(reasons_amb, [])
+        self.assertTrue(any('ambiguous_or_incomplete' in u for u in unk_amb))
+
+        # 2. Chinese fund query with ChiNameAbbr + SecuCode maps via evidence and drops helper SecuCode
+        t_cn_fund = [['ChiNameAbbr', 'SecuCode', 'bench_ret'], ['混合A全简', '160505', '-1.0']]
+        q_cn_fund = '看下混合基金本周以来基金基准增长率情况'
+        res_cn_ev, _, _ = evidence_with_audit(q_cn_fund, t_cn_fund, ctx)
+        self.assertEqual(res_cn_ev, [['SecuAbbr', 'SecuCode', 'bench_ret'], ['测试A', '160505', '-1.0']])
+        self.assertEqual(projection(q_cn_fund, res_cn_ev), [['SecuAbbr', 'bench_ret'], ['测试A', '-1.0']])
+
+        # Protection: explicitly requesting 中文简称 / 基金公司 / 代码 / 基金经理 / 全称 must keep ChiNameAbbr untouched
+        for prot_q in (
+            '看下混合基金的基金中文简称和基准增长率',
+            '列出基金公司和基金中文简称',
+            '列出基金经理和中文简称',
+            '列出基金全称、中文简称和代码',
+        ):
+            res_prot, _, _ = evidence_with_audit(prot_q, t_cn_fund, ctx)
+            self.assertEqual(res_prot, t_cn_fund, prot_q)
+
+        # 3. English mode column alias under 哪种...均值最大
+        t_mode1 = [['operation_mode', 'avg_daily_return'], ['ETF', '1.5653']]
+        self.assertEqual(projection('嘿，计算出哪种基金运作方式对应的日回报率均值最大', t_mode1), [['operation_mode'], ['ETF']])
+        t_mode2 = [['FundOperMode', 'WeightedAvgReturn'], ['ETF', '1.5653']]
+        self.assertEqual(projection('哪种运作方式均值最大', t_mode2), [['FundOperMode'], ['ETF']])
+        # Protection: requesting multiple outputs preserves both columns
+        self.assertEqual(projection('哪种基金运作方式均值最大，并列出均值', t_mode1), t_mode1)
+
+    def test_iter2_cn_numeral_dates_and_protections(self):
+        rows = [
+            ['reporting_date', '截止日期', 'note'],
+            ['二零二一年九月三十日', '二〇二〇年十二月三十一日', '二零二一年九月三十日'],
+            ['二零一九年一月十日', '二零二二年十月一日', '不变备注'],
+            ['二零二三年二月二十日', '二零二一年二月三十日', '无效闰平日保护'],
+        ]
+        # Non-midnight English query converts valid CN numeral dates in date cols ONLY
+        res_en = dates('List companies and their reporting dates.', rows)
+        self.assertEqual(res_en[1], ['2021-09-30', '2020-12-31', '二零二一年九月三十日'])
+        self.assertEqual(res_en[2], ['2019-01-10', '2022-10-01', '不变备注'])
+        # Invalid calendar date Feb 30 stays unchanged; valid Feb 20 converts
+        self.assertEqual(res_en[3], ['2023-02-20', '二零二一年二月三十日', '无效闰平日保护'])
+        # Explicit YYYY-MM-DD keeps ISO date without adding midnight
+        self.assertEqual(dates('列出报告期 YYYY-MM-DD', rows)[1], ['2021-09-30', '2020-12-31', '二零二一年九月三十日'])
+        # Period-end query without explicit format applies CN->ISO then midnight normalization
+        res_mid = dates('列出报告期', rows)
+        self.assertEqual(res_mid[1], ['2021-09-30 00:00:00', '2020-12-31 00:00:00', '二零二一年九月三十日'])
+        self.assertEqual(res_mid[3], ['2023-02-20 00:00:00', '二零二一年二月三十日', '无效闰平日保护'])
+        # Idempotency
+        self.assertEqual(dates('列出报告期', res_mid), res_mid)
+        self.assertEqual(dates('List companies and their reporting dates.', res_en), res_en)
+
+    def test_p12_l4_verbatim_dates_numeric_abbr_mode_col_and_multi_code_abbr(self):
+        # 1. Counterexample: explicit verbatim/raw-format request MUST preserve Chinese numeral & ISO dates untouched
+        rows_verbatim = [
+            ['reporting_date', '截止日期'],
+            ['二零二一年九月三十日', '2021-12-31'],
+        ]
+        for q_raw in (
+            '列出基金报告期和截止日期，保留原文格式',
+            'List reporting dates and cutoff dates verbatim as written',
+            '按原样输出截止日期',
+        ):
+            res_v, reasons_v, unk_v = dates_with_audit(q_raw, rows_verbatim)
+            self.assertEqual(res_v, rows_verbatim, q_raw)
+            self.assertEqual(reasons_v, [], q_raw)
+            self.assertIn('dates:verbatim_format_preserved', unk_v)
+
+        # 2. Legitimate numeric SecuAbbr distinct from swapped code column should still map cleanly
+        ctx_num = self.base / 'ctx_legit_num_abbr'
+        (ctx_num / 'csv').mkdir(parents=True)
+        (ctx_num / 'csv/funds.csv').write_text(
+            'SecuCode,ChiNameAbbr,SecuAbbr\n00001.HK,长和混合,0001\n00002.HK,中电混合,0002\n',
+            encoding='utf-8',
+        )
+        res_num, reasons_num, _ = evidence_with_audit('Which funds qualify?', [['ChiNameAbbr'], ['长和混合'], ['中电混合']], ctx_num)
+        self.assertEqual(res_num, [['SecuAbbr'], ['0001'], ['0002']])
+        self.assertTrue(any('unambiguous_secuabbr_map' in r for r in reasons_num))
+
+        # 3. Statistical/generic 'mode' column must NOT be wrongly projected as business operation mode
+        t_stat_mode = [['category', 'mode', 'avg_val'], ['A', '10', '9.5']]
+        self.assertEqual(
+            projection('哪种产品分类均值最大', t_stat_mode),
+            t_stat_mode,
+        )
+        # While OperatingMode (business mode column) still matches cleanly
+        t_op_mode = [['OperatingMode', 'avg_val'], ['ETF', '1.5']]
+        self.assertEqual(
+            projection('哪种运作方式均值最大', t_op_mode),
+            [['OperatingMode'], ['ETF']],
+        )
+
+        # 4. Simultaneous request for multiple codes & abbreviations must preserve all requested columns
+        t_multi = [['SecuCode', 'SecuAbbr', 'ChiNameAbbr'], ['160505', '测试A', '混合A全简']]
+        for q_multi in (
+            '列出基金代码、基金简称和基金中文简称',
+            'List fund codes, short names, and Chinese abbreviations',
+        ):
+            res_m = projection(q_multi, t_multi)
+            self.assertEqual(res_m, t_multi, q_multi)
+
+        # 5. Generic vs finance-domain rule classification is explicit
+        self.assertEqual(classify_rule_category('dates:cn_numeral_to_iso:enddate'), 'generic')
+        self.assertEqual(classify_rule_category('projection:drop_unrequested_helpers:record_id'), 'generic')
+        self.assertEqual(classify_rule_category('evidence:unambiguous_secuabbr_map:ChiNameAbbr'), 'finance_domain')
+        self.assertEqual(classify_rule_category('source_check:registration_groups_cross_table'), 'finance_domain')
+
+    def test_p13_02_positive_evidence_projection_collisions_and_fidelity(self):
+        # 1. Explicit ID and ID-only requests MUST preserve ID columns
+        t_pat_proc = [['patientunitstayid', 'treatmentname'], ['P1', 'ProcA'], ['P1', 'ProcB']]
+        self.assertEqual(projection('Return patient ID and procedures.', t_pat_proc), t_pat_proc)
+        t_id = [['patientunitstayid', 'treatmentid', 'treatmentname'], ['P1', '10', 'ProcA'], ['P1', '20', 'ProcB']]
+        self.assertEqual(projection('Return only the treatment IDs.', t_id), [['treatmentid'], ['10'], ['20']])
+        self.assertEqual(projection('只要治疗编号', t_id), [['treatmentid'], ['10'], ['20']])
+
+        # 2. Explicit sort key + constant filter context -> keeps only business target column in exact order
+        t_sort_ctx = [
+            ['treatmentid', 'patientunitstayid', 'treatmentname', 'treatmenttime'],
+            ['12133', '2602861', 'ProcB', '2105-12-30 15:00:00'],
+            ['12137', '2602861', 'ProcA', '2105-12-30 15:00:00'],
+            ['12139', '2602861', 'ProcA', '2105-12-30 15:00:00'],  # duplicate preserved!
+        ]
+        q_proc_en = (
+            'What procedures did patient 025-44842 receive at the latest treatment timestamp in the record? '
+            'Return all procedures at that timestamp in ascending treatment ID order.'
+        )
+        res_proc = projection(q_proc_en, t_sort_ctx)
+        self.assertEqual(res_proc, [['treatmentname'], ['ProcB'], ['ProcA'], ['ProcA']])
+        # Column reordering gives identical preserved values and idempotency
+        t_sort_reord = [[r[2], r[3], r[0], r[1]] for r in t_sort_ctx]
+        self.assertEqual(projection(q_proc_en, t_sort_reord), res_proc)
+        self.assertEqual(projection(q_proc_en, res_proc), res_proc)
+
+        # 3. 2-column technical record_id removed ONLY when question explicitly matches remaining column (leading zeros/NA/ties kept)
+        t_rec2 = [['record_id', 'reserve_assets'], ['8', '00100'], ['12', 'NA'], ['15', '00100']]
+        res_rec2 = projection('List the reserve assets amounts following the record order shown in the document.', t_rec2)
+        self.assertEqual(res_rec2, [['reserve_assets'], ['00100'], ['NA'], ['00100']])
+        # Ambiguous 2-col table without positive column match is preserved
+        t_amb2 = [['record_id', 'mystery_col'], ['1', '00100']]
+        self.assertEqual(projection('展示业务结果', t_amb2), t_amb2)
+
+        # 4. Ranking/multi-attribute/short_title/entity-list projections
+        t_most = [['icd9_code', 'short_title', 'procedure_count'], ['3893', 'venous cath nec', '5'], ['9604', 'insert tube', '5']]
+        self.assertEqual(
+            projection('What are the most frequently performed procedures for patients?', t_most),
+            [['short_title'], ['venous cath nec'], ['insert tube']],
+        )
+        t_fullterm = [['ICD9_CODE', 'LONG_TITLE', 'SHORT_TITLE'], ['4019', 'Unspecified essential hypertension', 'Hypertension NOS']]
+        self.assertEqual(
+            projection('What is the full term for diagnosis 4019?', t_fullterm),
+            [['LONG_TITLE'], ['Unspecified essential hypertension']],
+        )
+        t_mgr = [['InnerCode', 'SecuAbbr', 'SecuCode', 'bond_kind_cnt', 'manager_name'], ['10', '博时可转债', '000010', '5', '邓欣雨']]
+        self.assertEqual(
+            projection('持仓债券种类最多的基金和经理', t_mgr),
+            [['SecuAbbr', 'manager_name'], ['博时可转债', '邓欣雨']],
+        )
+        t_pos = [['InnerCode', 'SecuCode', 'SecuAbbr', 'BenchGRFor3Year'], ['10', '160105', '汇添富A', '122.0']]
+        self.assertEqual(
+            projection('找下三年基金基准增长幅度为正的基金', t_pos),
+            [['SecuAbbr'], ['汇添富A']],
+        )
+        t_wk = [['ChiName', 'ChiNameAbbr', 'SecuCode', 'SecuAbbr', 'BenchGRForThisWeek'], ['全称A', '中简A', '160105', '交银A', '-1.0']]
+        self.assertEqual(
+            projection('看下LOF基金本周以来基金基准增长率情况', t_wk),
+            [['SecuAbbr', 'BenchGRForThisWeek'], ['交银A', '-1.0']],
+        )
+
+        # 5. Same-name distinct-entity collision MUST block dropping InnerCode / ChiName
+        t_col = [['InnerCode', 'SecuAbbr', 'val'], ['101', '重名基金', '1.0'], ['102', '重名基金', '2.0']]
+        self.assertEqual(projection('找出三年增长为正的基金', t_col), t_col)
+        t_col_multi = [['ChiName', 'SecuAbbr', 'BenchGRForThisWeek'], ['甲公司A类', '重名基金', '1.0'], ['乙公司A类', '重名基金', '2.0']]
+        res_col_m, _, unk_col_m = projection_with_audit('看下LOF基金本周以来基金基准增长率情况', t_col_multi)
+        self.assertEqual(res_col_m, t_col_multi)
+        self.assertTrue(any('collision' in u for u in unk_col_m))
+
+        # 6. Composite key & empty header-only tables
+        t_comp = [['store_id', 'sku_id', 'sales'], ['S1', 'K1', '100'], ['S1', 'K2', '200'], ['S2', 'K1', '150']]
+        self.assertEqual(projection('Show sales amounts', t_comp), t_comp)
+        self.assertEqual(projection('列出代码和简称', [['SecuCode', 'SecuAbbr']]), [['SecuCode', 'SecuAbbr']])
 
 
 if __name__ == '__main__':

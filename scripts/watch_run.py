@@ -71,7 +71,7 @@ else:
     with (RUN / 'evaluation.log').open('w') as log:
         result = subprocess.run(
             [str(ROOT / 'champion/.venv/bin/python'),
-             str(ROOT / 'scripts/evaluate_run.py'), str(RUN)],
+             str(ROOT / 'scripts/evaluate_run.py'), str(RUN), '--finalize'],
             cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
             timeout=1800,
         )
@@ -80,10 +80,11 @@ else:
                  if result.returncode == 0 else 'EVALUATION_FAILED',
                  updated_at=now(), successful=progress['successful'],
                  evaluation_exit_code=result.returncode)
-    if result.returncode == 0:
-        report = json.loads((RUN / 'evaluation.json').read_text())
+    if (RUN / 'final/evaluation.json').is_file():
+        report = json.loads((RUN / 'final/evaluation.json').read_text())
+        state['status'] = 'COMPLETE' if complete and report['complete'] else 'PARTIAL'
         state['scores'] = {k: report[k] for k in
-                           ['scope', 'task_count', 'course_score_100', 'official_task_accuracy']}
+                           ['score_basis', 'scope', 'task_count', 'course_score_100', 'official_task_accuracy']}
     save(STATE, state)
 
 doc = ROOT / 'docs/deployment-status.json'
@@ -99,3 +100,4 @@ try:
 except Exception as exc:
     print('Could not update deployment status:', exc, flush=True)
 print(json.dumps(state, ensure_ascii=False), flush=True)
+raise SystemExit(0 if state['status'] == 'COMPLETE' else 1)

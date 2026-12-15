@@ -27,7 +27,6 @@ import json
 import re
 import threading
 import time
-from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -40,12 +39,9 @@ from loguru import logger
 # 下列 re-export (_get_state / _quote 等) 供 table_profile.py 等下游沿用.
 from tools_v2.datasource_runtime import (
     DatasourceState as _ExploreState,  # 历史名沿用, 减少本文件改动面
-    RegisteredTable as _RegisteredTable,
     build_datasource_state,
     normalize_query,
     _quote,
-    _sql_str,
-    _stem_to_ident,
 )
 
 
@@ -291,11 +287,264 @@ def _format_schema(state: _ExploreState, table_name: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+_SQL_NON_ALIAS_KW = frozenset({
+    "join", "inner", "left", "right", "full", "cross", "outer", "on", "where",
+    "group", "order", "limit", "having", "union", "intersect", "except", "using",
+})
+
+_JOIN_PAIR_RE = re.compile(
+    r'\bfrom\s+("[^"]+"|[A-Za-z0-9_\u4e00-\u9fff]+)'
+    r'(?:\s+(?:as\s+)?("[^"]+"|[A-Za-z0-9_\u4e00-\u9fff]+))?'
+    r'\s+(?:(inner|left(?:\s+outer)?|right(?:\s+outer)?)\s+)?join\s+'
+    r'("[^"]+"|[A-Za-z0-9_\u4e00-\u9fff]+)'
+    r'(?:\s+(?:as\s+)?("[^"]+"|[A-Za-z0-9_\u4e00-\u9fff]+))?'
+    r'\s+on\s+(.+?)(?=\s+(?:where|group|order|limit|having|union|join)\b|;|\s*$)',
+    re.IGNORECASE | re.DOTALL,
+)
+
+_EQ_TERM_RE = re.compile(
+    r'^\s*(?:cast\s*\(\s*)?(?:("[^"]+"|[A-Za-z0-9_\u4e00-\u9fff]+)\.)?'
+    r'("[^"]+"|[A-Za-z0-9_\u4e00-\u9fff]+)(?:\s+as\s+[A-Za-z0-9_\s()]+\))?'
+    r'\s*=\s*'
+    r'(?:cast\s*\(\s*)?(?:("[^"]+"|[A-Za-z0-9_\u4e00-\u9fff]+)\.)?'
+    r'("[^"]+"|[A-Za-z0-9_\u4e00-\u9fff]+)(?:\s+as\s+[A-Za-z0-9_\s()]+\))?\s*$',
+    re.IGNORECASE,
+)
+
+
+def _strip_ident(tok: str | None) -> str:
+    if not tok:
+        return ""
+    s = tok.strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        return s[1:-1]
+    return s
+
+
+def _table_meta(state: _ExploreState, canonical: str):
+    for t in state.tables:
+        if t.canonical == canonical:
+            return t
+    return None
+
+
+def _diagnose_join_coverage_unlocked(
+    state: _ExploreState,
+    sql: str,
+    joined_total: int | None = None,
+) -> dict[str, Any] | None:
+    """Inspect a direct two-table equi-JOIN read-only using DuckDB without modifying SQL."""
+    diag_t0 = time.perf_counter()
+    s_clean = re.sub(r"/\*.*?\*/", " ", re.sub(r"--[^\n]*", " ", sql or ""), flags=re.DOTALL).strip()
+    if not s_clean or re.match(r"^with\b", s_clean, re.I):
+        return None
+    if len(re.findall(r"\bjoin\b", s_clean, re.I)) != 1:
+        return None
+    m = _JOIN_PAIR_RE.search(s_clean)
+    if not m:
+        return None
+
+    raw_t1, raw_a1, raw_jtype, raw_t2, raw_a2, on_clause = m.groups()
+    t1_in = _strip_ident(raw_t1)
+    t2_in = _strip_ident(raw_t2)
+    a1 = _strip_ident(raw_a1)
+    a2 = _strip_ident(raw_a2)
+    if a1 and a1.lower() in _SQL_NON_ALIAS_KW:
+        a1 = ""
+    if a2 and a2.lower() in _SQL_NON_ALIAS_KW:
+        a2 = ""
+
+    c1 = _resolve_table_name(state, t1_in)
+    c2 = _resolve_table_name(state, t2_in)
+    if not c1 or not c2 or c1 == c2:
+        return None
+
+    a1_names = {x.casefold() for x in (a1, t1_in, c1) if x}
+    a2_names = {x.casefold() for x in (a2, t2_in, c2) if x}
+
+    if re.search(r"\bcast\s*\(|\b(?:union|intersect|except)\b", s_clean, re.I):
+        return None
+    key_pairs: list[tuple[str, str]] = []
+    for part in re.split(r"\s+and\s+", on_clause.strip(), flags=re.I):
+        em = _EQ_TERM_RE.match(part)
+        if not em:
+            return None
+        q_a, col_a, q_b, col_b = (_strip_ident(g) for g in em.groups())
+        if not q_a or not q_b:
+            return None
+        if q_a.casefold() in a1_names and q_b.casefold() in a2_names:
+            key_pairs.append((col_a, col_b))
+        elif q_a.casefold() in a2_names and q_b.casefold() in a1_names:
+            key_pairs.append((col_b, col_a))
+        else:
+            return None
+    if not key_pairs:
+        return None
+
+    has_query_scope = bool(re.search(
+        r"\b(?:where|group\s+by|having|limit|offset|fetch|qualify|sample|distinct)\b|\(",
+        s_clean,
+        re.I,
+    ))
+    scope = "base_tables_unfiltered" if has_query_scope else "full_query"
+
+    lcols = [kl for kl, _ in key_pairs]
+    rcols = [kr for _, kr in key_pairs]
+    l_not_null = " AND ".join(f"{_quote(c)} IS NOT NULL" for c in lcols)
+    r_not_null = " AND ".join(f"{_quote(c)} IS NOT NULL" for c in rcols)
+    l_key_expr = ", ".join(_quote(c) for c in lcols)
+    r_key_expr = ", ".join(_quote(c) for c in rcols)
+    match_cond = " AND ".join(f"l.{_quote(kl)} = r.{_quote(kr)}" for kl, kr in key_pairs)
+
+    try:
+        l_rows = int(state.conn.execute(f"SELECT COUNT(*) FROM {_quote(c1)}").fetchone()[0])
+        r_rows = int(state.conn.execute(f"SELECT COUNT(*) FROM {_quote(c2)}").fetchone()[0])
+        l_non_null = int(state.conn.execute(f"SELECT COUNT(*) FROM {_quote(c1)} WHERE {l_not_null}").fetchone()[0])
+        r_non_null = int(state.conn.execute(f"SELECT COUNT(*) FROM {_quote(c2)} WHERE {r_not_null}").fetchone()[0])
+        l_distinct = int(state.conn.execute(
+            f"SELECT COUNT(*) FROM (SELECT DISTINCT {l_key_expr} FROM {_quote(c1)} WHERE {l_not_null}) AS _ld"
+        ).fetchone()[0])
+        r_distinct = int(state.conn.execute(
+            f"SELECT COUNT(*) FROM (SELECT DISTINCT {r_key_expr} FROM {_quote(c2)} WHERE {r_not_null}) AS _rd"
+        ).fetchone()[0])
+        matched_keys, left_many, right_many, both_many, inner_rows, left_hits, right_hits = state.conn.execute(
+            f"SELECT count(*), bool_or(l._freq>1), bool_or(r._freq>1), "
+            f"bool_or(l._freq>1 AND r._freq>1), coalesce(sum(l._freq*r._freq),0), "
+            f"coalesce(sum(l._freq),0), coalesce(sum(r._freq),0) FROM "
+            f"(SELECT {l_key_expr}, count(*) AS _freq FROM {_quote(c1)} WHERE {l_not_null} GROUP BY ALL) l "
+            f"JOIN (SELECT {r_key_expr}, count(*) AS _freq FROM {_quote(c2)} WHERE {r_not_null} GROUP BY ALL) r "
+            f"ON {match_cond}"
+        ).fetchone()
+        if left_hits > l_non_null or right_hits > r_non_null or any(
+            col.casefold() == '_freq' for pair in key_pairs for col in pair
+        ):
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+
+    l_nulls = l_rows - l_non_null
+    r_nulls = r_rows - r_non_null
+    l_dups = l_non_null - l_distinct
+    r_dups = r_non_null - r_distinct
+    l_unmatched = max(0, l_distinct - matched_keys)
+    r_unmatched = max(0, r_distinct - matched_keys)
+
+    join_kind = "inner"
+    if raw_jtype:
+        low_jt = raw_jtype.lower()
+        if low_jt.startswith("left"):
+            join_kind = "left"
+        elif low_jt.startswith("right"):
+            join_kind = "right"
+
+    result_rows = joined_total
+    joined_total = inner_rows
+    if join_kind == "left":
+        joined_total += l_rows - left_hits
+    elif join_kind == "right":
+        joined_total += r_rows - right_hits
+    if result_rows is not None and joined_total != result_rows:
+        scope = "base_tables_unfiltered"
+    if not matched_keys:
+        cardinality = "unmatched"
+    elif both_many:
+        cardinality = "M:N"
+    elif left_many and right_many:
+        cardinality = "mixed"
+    elif right_many:
+        cardinality = "1:N"
+    elif left_many:
+        cardinality = "N:1"
+    else:
+        cardinality = "1:1"
+
+    if matched_keys == 0 and (l_distinct > 0 or r_distinct > 0):
+        key_containment = "disjoint"
+    elif l_unmatched == 0 and r_unmatched == 0:
+        key_containment = "equal"
+    elif l_unmatched == 0 and r_unmatched > 0:
+        key_containment = "left_subset_of_right"
+    elif r_unmatched == 0 and l_unmatched > 0:
+        key_containment = "right_subset_of_left"
+    else:
+        key_containment = "partial_overlap"
+
+    flags: list[str] = []
+    if l_nulls > 0 or r_nulls > 0:
+        flags.append("null_keys_present")
+    if cardinality == "M:N":
+        flags.append("many_to_many_expansion")
+    elif cardinality in ("1:N", "N:1", "mixed"):
+        flags.append("one_to_many_expansion")
+    if matched_keys == 0 and (l_distinct > 0 or r_distinct > 0):
+        flags.append("zero_match")
+    elif join_kind == "inner" and (l_unmatched > 0 or r_unmatched > 0):
+        flags.append("partial_coverage_drop")
+
+    if not flags:
+        return None
+
+    primary_table = "unspecified"
+    m1 = _table_meta(state, c1)
+    m2 = _table_meta(state, c2)
+    l_tag = "[doc/sqlite]" if (m1 and m1.source_type == "sqlite") else ""
+    r_tag = "[doc/sqlite]" if (m2 and m2.source_type == "sqlite") else ""
+    parts = [
+        f"scope={scope}",
+        f"{c1}{l_tag}(rows={l_rows}, keys={l_distinct}, null={l_nulls}, dup={l_dups}, unmatched={l_unmatched})",
+        f"{c2}{r_tag}(rows={r_rows}, keys={r_distinct}, null={r_nulls}, dup={r_dups}, unmatched={r_unmatched})",
+        f"matched_keys={matched_keys}, cardinality={cardinality}, containment={key_containment}",
+    ]
+    if joined_total is not None and scope == "full_query":
+        parts.append(f"joined_rows={joined_total}")
+    hints = []
+    if "zero_match" in flags:
+        hints.append("两表连接键交集为0(核实连接键/类型/格式或过滤条件)")
+    elif "partial_coverage_drop" in flags:
+        hints.append("全表存在未匹配键(请区分筛选交集与部分覆盖的补充属性，避免凭表大小断言主表)")
+    if "many_to_many_expansion" in flags:
+        hints.append("同一匹配键两侧均重复(多对多展开，核实是否需要先行聚合或复合主键)")
+    elif "one_to_many_expansion" in flags:
+        hints.append("存在重复键展开(核实合法1:N明细展开 vs 实体级汇总)")
+    if "null_keys_present" in flags:
+        hints.append("连接键含NULL")
+    note = "; ".join(parts) + (" | " + "; ".join(hints) if hints else "")
+    diag_elapsed_ms = int((time.perf_counter() - diag_t0) * 1000)
+    return {
+        "scope": scope,
+        "join_kind": join_kind,
+        "flags": flags,
+        "primary_table": primary_table,
+        "cardinality": cardinality,
+        "key_containment": key_containment,
+        "matched_keys": matched_keys,
+        "result_rows": result_rows,
+        "joined_rows": joined_total if scope == "full_query" else None,
+        "left": {"table": c1, "rows": l_rows, "distinct_keys": l_distinct, "null_key_rows": l_nulls, "dup_key_rows": l_dups, "unmatched_keys": l_unmatched},
+        "right": {"table": c2, "rows": r_rows, "distinct_keys": r_distinct, "null_key_rows": r_nulls, "dup_key_rows": r_dups, "unmatched_keys": r_unmatched},
+        "diag_elapsed_ms": diag_elapsed_ms,
+        "note_len": len(note),
+        "note": note,
+    }
+
+
+def diagnose_join_coverage(
+    state: _ExploreState,
+    sql: str,
+    joined_total: int | None = None,
+) -> dict[str, Any] | None:
+    """Thread-safe read-only join-coverage diagnostic for explore_data and tests."""
+    with state._conn_lock:
+        return _diagnose_join_coverage_unlocked(state, sql, joined_total=joined_total)
+
+
 def _run_explore(
     task_dir: Path,
     sql: str,
     limit: int = DEFAULT_LIMIT,
     max_cell_chars: int = DEFAULT_MAX_CELL_CHARS,
+    *,
+    join_diagnostics: bool = False,
 ) -> str:
     state = _get_state(task_dir)
 
@@ -335,6 +584,7 @@ def _run_explore(
     sql, quote_rewrites, col_rewrites = normalize_query(state, sql)
 
     t0 = time.time()
+    join_diag: dict[str, Any] | None = None
     try:
         with state._conn_lock:
             if is_meta_stmt:
@@ -349,6 +599,8 @@ def _run_explore(
                     f"SELECT count(*) FROM (\n{sql}\n) AS _cnt"
                 ).fetchone()[0]
                 df = state.conn.execute(wrapped).df()
+                if join_diagnostics:
+                    join_diag = _diagnose_join_coverage_unlocked(state, sql, joined_total=int(total))
     except Exception as e:  # noqa: BLE001 — duckdb / pandas / pyarrow 等都可能抛, 一律转给 LLM
         return f"[sql error] {_format_db_error(e)}"
     elapsed_ms = int((time.time() - t0) * 1000)
@@ -373,6 +625,10 @@ def _run_explore(
         # 告诉 agent 列名被自动纠正, 让它在 solver.py 里直接用真实列名(逐字, 勿加空格).
         fixes = "; ".join(f'"{a}"->"{b}"' for a, b in col_rewrites)
         header.append(f"  NOTE: 列名空格已自动归一(请用真实列名): {fixes}")
+    if join_diag and join_diag.get("note"):
+        logger.info("join_check scope={} diag_elapsed_ms={} note_len={}",
+                    join_diag["scope"], join_diag["diag_elapsed_ms"], join_diag["note_len"])
+        header.append(f"  NOTE: [join_check] {join_diag['note']}")
     if truncated_note:
         header.append(truncated_note)
     body = [
@@ -389,7 +645,8 @@ def _run_explore(
 # ---------------------------------------------------------------------------
 
 
-def build_explore_tool(task_dir: Path, *, solver: bool = True):
+def build_explore_tool(task_dir: Path, *, solver: bool = True, progress: Any = None,
+                       join_diagnostics: bool = False):
     """构造一个绑定到 ``task_dir`` 的 ``explore_data`` 函数, 可直接传给 ``Tool(...)``.
 
     用法 (在 ``solver_agent.py``)::
@@ -400,12 +657,6 @@ def build_explore_tool(task_dir: Path, *, solver: bool = True):
         agent = create_deep_agent(..., tools=[Tool(explore_data, takes_ctx=False)])
     """
     task_dir = Path(task_dir).resolve()
-
-    from tools_v2.quality_config import feature_enabled
-
-    track_progress = solver and feature_enabled('logic')
-    queries = Counter()
-    lock = threading.Lock()
 
     def explore_data(
         sql: str,
@@ -429,16 +680,19 @@ def build_explore_tool(task_dir: Path, *, solver: bool = True):
             人类可读的字符串, 含列名 / 截断提示 / 各行 JSON.
             出错时以 ``[error] ...`` / ``[sql error] ...`` 开头.
         """
-        result = _run_explore(task_dir, sql, limit=limit, max_cell_chars=max_cell_chars)
-        if track_progress and re.match(r'(?i)^\s*(select|with)\b', sql):
-            template = re.sub(r"'(?:''|[^'])*'|\b\d+(?:\.\d+)?\b", '?', sql)
-            template = ' '.join(template.casefold().split())
-            with lock:
-                queries[template] += 1
-                count = queries[template]
-            if count >= 4:
-                return (f'同类查询已执行 {count} 次。请合并为一次批量查询，'
-                        '用 edit_solver 写入通用逻辑并立即 run_solver 验证，避免逐值枚举。\n' + result)
+        if progress is not None:
+            allowed, reason = progress.acquire_explore_slot()
+            if not allowed:
+                return (
+                    f"[收敛控制] 当前已禁用继续探查 ({reason})。\n"
+                    "请直接调用 read_solver / edit_solver / run_solver 编写并运行可执行 SQL。"
+                )
+        result = _run_explore(task_dir, sql, limit=limit, max_cell_chars=max_cell_chars,
+                              join_diagnostics=join_diagnostics)
+        if progress is not None:
+            nudge = progress.note_explore_call(sql, result)
+            if nudge:
+                return f"{nudge}\n{result}"
         return result
 
     return explore_data

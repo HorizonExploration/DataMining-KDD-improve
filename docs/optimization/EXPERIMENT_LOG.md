@@ -1,5 +1,171 @@
 # 实验记录（EXPERIMENT_LOG）
 
+## 2026-12-15 P16 公开 60 题 · 中断，未发布最终成绩
+
+- 本机 `runs/p16_full_1215_1454_274680`，14:54 启动，17:09 人工中断，退出码 130。`lite / p14 / JOIN=0`，任务与请求并发 4/2，进程请求上限 5000。身份 `33951d3e72bdd474f8390b46dbe0d55b996ed2e8dfc1fc3a02da5a3f8defc863`。
+- 日志记录 751 次 HTTP 响应：514 次 200、237 次 429，出现 `quota_exceeded`。这是响应计数，不能据此计算总发送次数或剩余额度。
+- 只读复核运行身份、`final_policy`、有效凭据和预测哈希：12/60 有效，48 题未完成。临时副本可按单源策略处理这 12 份预测。原目录无已发布的 `final/`，不把部分均分当全量成绩。
+- 保留原目录。确认服务额度、授权与累计预算后按[续跑说明](../加速运行与断点续跑.md)核验。换密钥不代表额度已恢复。最近一次完整结果仍是 [P15 逐题五组成绩](../../results/p15_full_1215_0016_72895/scores.csv)。
+
+## 2026-12-15 P16 离线融合验收（0 次模型请求）
+
+- 在临时副本使用 R6 `p15_full_1215_0016_72895` 原始预测。实时与退出后 60 道题的双分一致，最终 CSV 指纹全部与归档 `ablation/single` 一致。融合 85.3610、46/60、7 个零分；原始 75.7608、35/60。六个更早来源各五组 `benchmark_replay.py` 的 `scores.csv` 仍匹配冻结哈希；规则源码重构改变派生身份，不要求摘要逐字节相同。
+- 用 R6 留存抽取表验证：62 个 NaN 不再送入转换，原标记保留；同单位金额在缺转换和仅去逗号两种路径都得到纯数值，整列可直接转换时未请求生成脚本。不能据此推断在线得分。
+- 三入口预览、`git diff --check` 和定向测试通过。`bash scripts/test_offline.sh` 13 脚本 114 项通过（沙箱原生异步等待停滞，临时限制单次 epoll 等待 50ms；不修改断言或项目超时）。未启动新全量。
+
+## 2026-12-15 P14-08R / P15-01～05 离线验收与 P15 联合候选公开 60 题全量实验
+
+- **P14-08R & P15 离线开发验收（0 在线请求）**：
+  - `doc_tools/fanout_struct.py`（SHA256 `14e706763f40...`）：在 `_validate_normalized_value` 加入中文四字年/月日解码与唯一公历校对、纯年月/区间保护，R1–R5 五轮留存样例实测 **805/805 正例全部通过、88/88 错转全部拒绝**；`apply_column_normalize` 扩展严格 schema 显式数值列去千分位兜底（R5 67 残余列覆盖 60 列、保守保留 7 个混单位/文本列）。
+  - `scripts/diagnose_doc_extraction.py`（SHA256 `bc5a3b1deed7...`）：纠正首轮否票覆盖最终多数投票与落库表问题，R1–R5 `mis_skipped` 由 36 降至 `0`（标出 39 例冲突，含 R5 19 例）。
+  - **全量原生离线回归**：`unset MODEL_API_KEY && KDD_ENV_FILE=.env.example bash scripts/test_offline.sh` 耗时 `1m21s` 退出 `0`，**13 脚本 113 项测试全部 OK**；六来源各五组历史同源回放与 [p14_replay_freeze.json](p14_replay_freeze.json) 100% 一致；三入口 `--dry-run` 与 `git diff --check` 通过。
+- **单次真实模型能力预检（4 HTTP）**：
+  - 正式报告：本机 `model-check-20261215_001519_872171_68750c.json`（另先在无外网沙箱内发生 1 次 `ProxyError` 未发包：`model-check-20261215_001438_552496_731173.json`）。
+  - 实际发送 4 次 HTTP（文本 2 + 多模态 2，全部 HTTP 200，`4.414s`），`status=PASS`、`capability_status=PASS`、`admission_status=PASS`、`route_status=verified_alias`、`ecnu-plus -> qwen4`、`ecnu-max -> deepseek-flash`（识别 `RED`）。
+- **唯一公开 60 题全量实验（联合候选，`runs/p15_full_1215_0016_72895`）**：
+  - **授权范围**：按授权跳过 `P14-09` 四组在线小集与 `P15-06` 在线配对，`--lite`、`KDD_SOLVER_PROMPT=p14`、`KDD_JOIN_DIAGNOSTICS=0`、`KDD_REPAIR_LIMIT=0` + P14-08R/P15-02，独立空缓存、零预测复用（`reused=None`）。**未做单模块因果归因**。
+  - **工程完整度**：`exit-code.txt=0`，墙钟 **12,731.9s（3h32m23s）**，覆盖 **60/60**（`snapshot_verified=true`），`manifest_identity_sha256=eee75d43fa61d1c1a96e797d8288c3a427e41f24a057b113c04c366a66bb4f87`，`predictions_sha256=ed058bef9c12f892eb6a0975614649adcb03be818e70734b846e1cb1d9b9980a`。
+  - **HTTP 与 Token 统计**：`total_http_attempts=3,262`（远低于 `5000` 上限，含预检合计 `3,266 / 5,004`），`solver_requests=580`（尝试 585）、`auxiliary_requests=2,677`、`repair_requests=0`、`http_retries=34`；`model_requests.jsonl` 记录 `3,208` 条响应（`200=3,204`、`429=4`、`5xx=0`；`qwen4=1,153`、`qwen4-35b-a3b=25`、`deepseek-flash=2,026`、`''=4(429)`）；Token 输入 `20,869,800`、输出 `99,303`、`cache_read=17,660,032`（**84.62%**）。
+  - **双评分与同源五组消融（`runs/p15_full_1215_0016_72895/ablation`）**：
+    - 原始 **`raw`**：**`75.7608` (`75.760833`) / `35/60` (`58.33%`)**，full=35 / partial=14 / zero=11（未达 `≥80 / ≥40 / ≤8`；相对 R5 `77.0307 / 33/60` 为 `-1.2698` 分、`+2` 官方通过；相对 `CHAMP 78.9027 / 40/60` 为 `-3.1418` 分、`-5` 官方）。
+    - **`dates`**：`76.9832` / `36/60`（full=37/part=12/zero=11，改 3 升 2 降 0 同 1）。
+    - **`projection`**：`77.7497` / `39/60`（full=39/part=11/zero=10，改 6 升 6 降 0）。
+    - **`evidence`**：`82.0110` / `39/60`（full=39/part=13/zero=8，改 6 升 6 降 0）。
+    - 冻结 Refine **`single`**：**`85.3610` / `46/60` (`76.67%`)**，full=47 / partial=6 / zero=7（改 15 升 14 降 0 同 1；课程分达到 `≥85`，官方距 `≥49` 差 3 题、零分距 `≤6` 多 1 题）。
+  - **关键实测证据**：保护题 `task_35`、`task_184`、`task_312` 全部 `100.0/True`（0 退化）；中文日期通过 1,086 条并精确拦截 `task_389`/`task_279`/`task_269` 错转（`task_389` `raw` 官方 PASS、`single=100/True`）；schema 兜底清洗 13 列；新发现 `task_402` `'NaN' -> value_erased` 阻断同列有效值及 `task_208` 单位后缀问题；详见 `runs/p15_full_1215_0016_72895/report.md`。
+
+## 2026-12-14 P15-00 五轮预处理审计
+
+仅离线。对 R1–R5 抽取摘要、结果样例、最终投票和 SQLite 交叉检查，36 个已进入抽取的条目被诊断为跳过，34 个可核实非空表。独立日历比对发现 805 个正确转换在当前实现会被拒绝，另有 88 个错误转换必须继续拒绝。合成闰日经探针和写表复现，原文 `TRY_CAST` 为空。P14-09 先等 08R 修复重冻。
+
+R5 同源回放 `scores.csv` 与冻结一致。用 389 原查询做日期与金额四格输入对照，原始 CSV 字节一致，修复明确月末使官方通过，课程分四组均为 63.33。方法与局限见 [P15 方案](../../intro-plan/optimize-plan/P15-预处理保真与提分验证.md)。未改生产代码、历史运行、冻结 Refine 或评分器，未启动预检或在线题目。
+
+## 2026-12-14 P14-R 离线复核与候选修订
+
+**可向老师汇报的进展**
+
+我们已完成文档数据保真、关系查询规划和实验对照工具的离线修订。复核发现，自动转换程序可能将第二季度改写为年末，连接诊断也可能将未匹配的重复键判为多对多。修复后相关反例及全套 110 项测试通过，六轮历史数据的 30 组离线回放保持一致。最近一次在线 Lite 原始成绩为 77.0307 分、33/60，独立后处理为 84.9998 分、48/60。新候选已冻结，下一步用预登记的 13 题比较四种配置，检验改进能否在真实模型上复现。
+
+**复核记录**
+
+- 未调用真实模型。文档与比较专项原生通过。沙箱中两项异步专项原生等待 60 秒超时，完整 `bash scripts/test_offline.sh` 沿用进程外 `sitecustomize` 将 `EpollSelector.select` 单次等待限制为 50 毫秒，13 个脚本 110 项通过，未修改项目等待逻辑。正常环境仍需原生复跑。
+- 新增失败样例覆盖季度越界、季度初误拦、明确日与月末、部分年月、编号丢零；JOIN 测试覆盖非匹配重复键、聚合与 LIMIT。对正常求解入口新增输入摘要断言。比较器支持 `per_task` 列表并分离 Solver 请求与全阶段物理发送，保留精确十进制，无法证明原因时标记未解析关系差异。
+- 使用 `.env.example` 预览预检、恢复及四组启动。临时目录独立重跑六来源五组，所有 `scores.csv`、`summary.json` 哈希与 P14 冻结一致。R4 对 R5 比较导出 60 行，R5 全阶段合计 3209 次，评分器分歧 58、87、103、328。历史输入没有完整摘要，不能归因单一模块。
+- [预登记与冻结](S4_EXPERIMENT_PROTOCOL.md)覆盖 13 题、四组配置与成本估计。P14-09 和 P14-10 均未启动。
+
+## 2026-12-14 P14-02～P14-08 离线研发验收与冻结复核（0 在线请求）
+
+- **在线消耗**：0 次真实 API 请求（未运行预检与在线小集，按协议停在 P14-09 前）。
+- **全量原生离线回归**：在正常环境中执行 `unset MODEL_API_KEY && KDD_ENV_FILE=.env.example bash scripts/test_offline.sh`，耗时 58s、退出码 0，13 个测试脚本共 108 项测试全部 `OK`（12+6+4+10+7+8+11+6+19+3+3+5+14=108，无跳过、无删减 assertions）；改造前基线运行耗时 52s、103 项全通，确认 Codex 沙箱 125s epoll 超时问题在本机正常环境不复现。
+- **六来源各五组同源回放核验**：将六组历史运行重新回放至 `/tmp/kdd_p14_replay_JbGtNJ` 后逐一比对 [p14_replay_freeze.json](p14_replay_freeze.json)，`ALL_SIX_FROZEN_REPLAYS_IDENTICAL: True`（所有 `scores_sha256`、`summary_sha256`、`single_identity_sha256` 与课程/官方分数 100% 匹配，原始与派生口径严格分离，无 P14 在线实验分数）。
+- **三入口预览与策略切换验证**：
+  - `check_model.py --dry-run`（默认 `b0 / champion / join=0`）退出 0；
+  - `run_tasks.sh --lite --all --dry-run`（`lite / champion / join=0`）退出 0；
+  - `KDD_SOLVER_PROMPT=p14 KDD_JOIN_DIAGNOSTICS=1 bash scripts/run_tasks.sh --lite --all --dry-run`（`lite / p14 / join=1`）退出 0；
+  - `resume_current_run.py runs/baseline_lite_1214_1635_832116 --dry-run` 退出 0。
+  - 旧开关拒绝核验：`--b5` 退出码 2、`KDD_SOLVER_PROMPT=p15` 退出码 2；不带 `--lite` 时 `KDD_QUALITY_FEATURES=projection,logic` 与 `KDD_REPAIR_LIMIT=2` 均退出码 2（注：显式传 `--lite` 时 `run_tasks.sh` 预设会把对应标志显式覆盖为 `--lite` 安全值并返回退出码 0）。
+- **离线错误分类（R5 60 题诊断参考，非在线新成绩）**：`scripts/compare_runs.py` 新增 `classify_prediction_errors` 对 R5（`runs/baseline_lite_1214_1635_832116`）统计多标签成因：`column_mismatch=15`、`row_count_mismatch=7`、`format_mismatch=6`、`order_mismatch=5`、`duplicate_or_pairing_mismatch=4`；无报错精确匹配 25 题，存在 4 题评分器分歧（`task_58`、`task_87`、`task_103`、`task_328`）。
+- **提示词与候选文件 SHA256 指纹**：
+  - 提示长度：`champion=9849` 字符、`p13=9832` 字符（`-17`）、`p14=9963` 字符（较 `champion` `+114`，较 `p13` `+131`）。
+  - `champion/src/data_agent_baseline/agents_v2/solver_agent.py`: `a17b0351df1ff970c8d136ed978e729926ef495d1acc61281f2b87a0dc4b1b13`
+  - `champion/src/data_agent_baseline/tools_v2/quality_config.py`: `6c3c0bed411afec64b98decbe30afee64ba2b9651aee27009b3fbfc55320b9ea`
+  - `champion/src/data_agent_baseline/doc_tools/fanout_struct.py`: `257b7fa9a38556b11b1b10d8eade7201945c7ff99add0938b10b77fc71814ee8`
+  - `champion/src/data_agent_baseline/tools_v2/explore_tool.py`: `47e604ad4b5defaa845aebaa57eb12d05d2b73aa1681cd5ba5c299dd15057564`
+  - `champion/src/data_agent_baseline/zz_agent_v2.py`: `be232ea14979d7f13f75b587fcd26788b6691a7476b0ce44d35d4d4f7905e3ad`
+  - `scripts/diagnose_doc_extraction.py`: `1dbed33fd7361b12892a637ecac9f4d9a08485bc8fff1ddd6e18eee7cd13b8be`
+  - `scripts/compare_runs.py`: `3d240eb8bf9409a35226ac13886bf66ace5e45c106f12bd8e71fa028ec033c7b`
+  - `git diff --check` 退出码 0。
+
+## 2026-12-14 P14-00/01 独立回放与运行隔离
+
+- 在工作区版本上逐源执行 `python scripts/benchmark_replay.py "$NEW_DIR" "$SOURCE_RUN"`。原始基线、R1–R5 各自 5 组，360 个原始题位的课程和官方逐题结果与旧归档相同，缺题计零。未使用跨来源投票。见[指纹](p14_replay_freeze.json)与[分项结果](../../intro-plan/optimize-plan/诊断证据与实验边界.md)。
+- `KDD_ENV_FILE=.env.example` 下八种 `bash scripts/run_tasks.sh --all --dry-run` 组合与预期一致。离线测试覆盖三入口解析、运行身份、工具定义与附加查询开关。无真实模型调用，无新在线成绩。
+- 本沙箱原生 `bash scripts/test_offline.sh` 在首个 HTTP 模拟脚本两次外层超时（125 秒、105 秒）。仅在测试进程中通过临时 `sitecustomize` 将 `EpollSelector.select` 单次等待限制为 50 毫秒，原套件 13 脚本 103 项通过。未修改项目事件循环或测试断言。原生全套仍待正常环境复测。
+- 原生单独复测中，配置身份 8 项、正式比较 6 项、P14 工具隔离和 P13 JOIN 诊断各 1 项通过。Lite 和生产矩阵两个脚本整体执行各触及 40 秒外层超时，尚未确认等待原因。`git diff --check`、活动文档链接、CSV 依赖及回放文件哈希核对通过。
+
+## 2026-12-14 22:15 +08:00 P13 减法式修正与 Champion vs Lite 九题取证审计（0 在线请求）
+
+- **专项审计（`docs/optimization/P13_LITE_VS_CHAMPION_AUDIT.md`）**：
+  - 全量对照：`CHAMP`（`78.9027`, `40/60`, 11 列错 / 5 行错）、`R4`（`78.2777`, `39/60`, 9 列错 / 6 行错）、`R5`（`77.0307`, `33/60`, 15 列错 / 7 行错）；R5 15 道列数错误中有 11 题严格多于 CHAMP（12 题多于 R4）。
+  - 九题严格归因：`task_33`（`INNER JOIN mf_fundarchives` 丢行 + 缺少上游 JOIN 告警，非 Lite）、`task_87`（`'yes'` 官方已 PASS vs 课程评分大小写敏感，非 Lite）、`task_103`（`CHAMP retained_ecnu_plus` vs `R4/R5 deepseek-flash`，R4/R5 同行为，非 Lite）、`task_389`（R5 空缓存文档重抽 `enddate_final=2006-12-31` 及千分位逗号，非 Lite）、`task_44/168/362`（高度可能受 Lite 重写最小列与反复加入 `要求ID则保留` 诱导 + 采样波动）、`task_336/378`（题意/视频口径理解与模型采样为主，可能受 Lite 强调分型影响，证据仍不足以单因归责）。
+- **减法精简（`D-025`）**：
+  - 回退 `solver_agent.py` `_LITE_PROMPT_REPLACEMENTS` 整段“列选择/口径决策”重写、`scaffold_tool.py` 多项口径清单与 `result[['业务列1']]` 注释、`zz_agent_v2.py` `video_rules` 第 5 条及 `video_result_agent.py` `STEP1/STEP3` 提示扩写；保留 5 处 1 行事实修正（`lite_chars=9,832 < b0_chars=9,849`，`-17` 字符）、代码级视频单位护栏、只读 `diagnose_join_coverage`、工程收敛/哈希/HTTP 护栏及独立离线 Refine。
+  - 自 `HEAD (251903e)` 累计净变化：`51 files changed, 1014 insertions(+), 13178 deletions(-)`；自原 Champion (`bb50d52`) 累计 `champion/src/data_agent_baseline/` 净减 `3,926` 行（`+1605 / -5531`）。
+- **严格隔离提示**：R1–R5 五组回放收益（`R5 single 84.4860 -> 84.9998 (48/60)`）全部归属离线 `--refine`，**不代表减法后 Lite 在线原始分已提升**；原始在线效果留待后续受控在线验证。
+
+## 2026-12-14 22:00 +08:00 P13-01～P13-06 离线研发验收与 R1–R5 全 300 题位同源回放（0 在线请求，0 退化）
+
+- **离线回归与启动预览**：
+  - `KDD_ENV_FILE=.env.example bash scripts/test_offline.sh`：**13 个脚本全部原生通过**（含 `test_refinement.py` 19/19、`test_doc_diagnostics.py` 3/3、`test_p12_lite_and_convergence.py` 12/12）；`git diff --check` 退出码 `0`。
+  - 4 组 `--dry-run` 预览（`check_model.py --dry-run`、`run_tasks.sh --lite --focus14 --dry-run`、`--lite --all --dry-run`、`--lite --all --refine --dry-run`）全部退出码 `0`；旧开关 `--b5`、`KDD_QUALITY_FEATURES=projection,logic` 及非 `--lite` 下的 `KDD_REPAIR_LIMIT=2` 均退出码 `2` 清晰拒绝。
+- **R4 / R5 只读文档诊断复核 (`diagnose_doc_extraction.py`)**：
+  - R4（`baseline_1214_0341_626725`）：`proven_missed_section_or_records` `1 → 0`（`task_257/mf_awards` 的 `22957` vs `2957` 从误报漏抽改判 `unknown / id_numbering_mismatch_or_variant`），`verified_complete` `24 → 28`（`unknown=25`, `naturally_empty_or_sparse=5`, `skipped_by_relevance=227`, `no_docs=1`, `cache_source fresh=58`）。
+  - R5（`baseline_lite_1214_1635_832116`）：`verified_complete=26`、`unknown=26`（含 `task_257` `id_mismatch`）、`naturally_empty_or_sparse=4`、`parse_or_extract_failed=3`、`skipped_by_relevance=226`、`no_docs=1`、`cache_source fresh=56`。
+- **R1–R5 全新临时目录五组同源离线回放 (`/tmp/kdd_p13_replay_20261214_215729/r{1..5}`, 共 300 题位)**：
+  - **5 轮 `raw` 逐题 0 漂移**；`dates` / `projection` / `evidence` / `single` 全部 **0 退化**（课程分退化 0、官方退化 0）：
+    - **R1 (`51/60`)**：`raw=59.6273 (27/60)` 不变；`projection 59.9330(30/60) → 60.0163(31/60)`、`single 69.1830(36/60) → 69.2663(37/60)`（新增 `task_362` 95.00→100.00 PASS）。
+    - **R2 (`60/60`)**：`raw=72.8583 (33/60)` 不变；`projection 73.2362(37/60) → 73.2917(38/60)`、`single 76.1528(40/60) → 76.2083(41/60)`（新增 `task_322` 96.67→100.00 PASS）。
+    - **R3 (`54/60`)**：`raw=71.7223 (34/60)`、`projection 71.9445(37/60)`、`single 74.5557(39/60)`（0 退化）。
+    - **R4 (`59/60`)**：`raw=78.2777 (39/60)`、`projection 78.6943(44/60)`、`single 83.7778(48/60)`（0 退化）。
+    - **R5 (`60/60`)**：`raw=77.0307 (33/60)` 不变；`projection 77.4748(36/60) → 77.9887(42/60)`、`single 84.4860(42/60) → 84.9998(48/60)`（新增 6 题 100.00 PASS：`task_44, task_48, task_168, task_279, task_322, task_362`；`task_208, task_257` 因无正向唯一辅助证据安全原样保留）。
+
+## 2026-12-14 P13-00 清理回归
+
+旧 B5 启动路径与专用测试退役。13 个离线脚本 96 项通过。沙箱中原生异步测试等待超时，复测使用仓库外临时 `sitecustomize.py` 将 epoll 单次等待限制为 50 ms。未修改项目运行环境。
+
+读取历史预测，在独立临时目录生成五组回放。R1–R4 对应 P11 `night_review/iter2`，R5 对应原 `ablation`。五份 `scores.csv` 逐字节一致，覆盖 300 个题位。`single` 依次为 69.1830、76.1528、74.5557、83.7778、84.4860。迁移输出契约后派生指纹更新，不沿用旧身份。未启动真实预检或求解。
+
+## 2026-12-14 20:00 +08:00 L7 P12 `lite` 公开 60 题独立全量完成（退出码 0，覆盖 60/60，原始 77.0307 / 官方 33/60；同源离线 `single` 84.4860 / 官方 42/60，0 退化）
+
+- **前置双模型在线预检（单次，4 次 HTTP）**：`docs/optimization/preflight_reports/model-check-20261214_163456_952862_a625db.json`，`2.664s` / `exit=0`，`status=PASS`、`capability_status=PASS`、`admission_status=PASS`、`route_status=verified_alias`、`route_consistency=consistent`（`ecnu-plus -> qwen4`，`ecnu-max -> deepseek-flash` 识别 `RED`）。
+- **全量运行目录与隔离缓存**：`runs/baseline_lite_1214_1635_832116`，独立空文档缓存（`KDD_DOC_CACHE_MODE=readwrite`），墙钟 `13,250.9s`（`3h40m51s，按 main_wall_s 换算，日志首尾约 3h21m39s，两个计时范围待核`），0 历史预测复用。
+- **配置与指纹**：`KDD_QUALITY_FEATURES=lite`、`KDD_REPAIR_LIMIT=0`、`KDD_SOLVER_REQUEST_LIMIT=80`、`KDD_TASK_WALL_SECONDS=5400`、`KDD_MAX_STAGE_REQUESTS=0`、`MAX_PARALLEL=4`、`MODEL_MAX_CONCURRENCY=2`、`KDD_RUN_TIMEOUT=24h`；`manifest_identity_sha256=3764b06506783903cf0335037eeba6a311f537456916c184ebcd5bfa70ede656`、`predictions_sha256=accf9c923a6292ee540e55e1fe0a923a13e8186ed4a03e15aa7da65c58546a0e`、`snapshot_verified=true`。
+- **退出完整性与轻量化验收**：
+  - `exit-code.txt=0`，`output-check.json` `60/60` 有效；60 题 `validation.json` 均为 `mode='lite'`、`status='structural_pass'`、`heavy_flags=0`；`repair_attempts_sum = 0`（`repair_http_attempts = 0`）。
+  - **收敛控制实测**：60/60 题全部自然收敛并提交有效 CSV（0 次 `attempt2`、0 次 `stop_reason`、`narrowed=0`、`recovery_grants=0`、`rejected_explore_calls=0`、`stalled_turns_after_narrow=0`）；`first_edit_turn` avg `5.75` / median `4` / max `40`，`first_run_turn` & `first_valid_csv_turn` avg `7.17` / median `5` / max `41`，`explore_calls` sum `416` / avg `6.93` / max `54`（上轮 R4 失败的 `task_129` 本轮 44 轮自然收敛）。
+- **双评分与同源五组消融（`ablation/raw == evaluation.json` 60 题逐题 0 差异）**：
+  - **原始 `lite` (`raw`)**：**`course_score_100 = 77.030667`（`77.0307`）**、**官方整表 `33/60`（`55.00%`）**、满分 `33`、部分分 `16`、零分 `11`（原始未达 `≥80` 目标）。
+  - **`dates`**（`derived_identity=9f9c03eda56d`）：`77.6418`（`+0.6111`）、`33/60`（full=34/part=15/zero=11；改 2 升 1 降 0 同 1）。
+  - **`projection`**（`derived_identity=4c929380f032`）：`77.4748`（`+0.4441`）、`36/60`（`+3`）（full=36/part=13/zero=11；改 8 升 8 降 0）。
+  - **`evidence`**（`derived_identity=0979697a29b8`）：`83.3195`（`+6.2888`）、`38/60`（`+5`）（full=38/part=14/zero=8；改 6 升 6 降 0）。
+  - **`single` 联合**（`derived_identity=aed8cce825d4`）：**`84.4860`（`+7.4553`）**、**`42/60`（`70.00%`, `+9`）**（full=43/part=9/zero=8；改 16 升 15 降 0 同 1；超 R4 P11 `single` `83.7778` 与冻结基线 `78.9027`）。
+- **HTTP、缓存命中与主要诊断**：
+  - `total_http_attempts=3,209`（`http_retries=30`，`solver_http=589`，`repair_http=0`，`aux=2,620`）；`model_requests.jsonl` `3,155` 条响应（`200=3,154`, `429=1`；`qwen4=1,356`, `qwen4-35b-a3b=2`, `deepseek-flash=1,796`）。
+  - Token：`input=20,922,123`、`output=96,806`、`cache_read=18,498,048`，**前缀缓存命中率 `88.41%`**（vs R4 B5 `88.89%`，保持同一水平）。
+  - `single` 中 7 道高部分分题可人工去掉辅助列改善整表结果，详见[证据页](../../intro-plan/optimize-plan/诊断证据与实验边界.md)。人工选择仅限诊断。文档关联覆盖和视频粒度仍需核实。
+
+## 2026-12-14 07:10 +08:00 P11 夜间两轮小步迭代离线验证（0 在线请求，跨 R1～R4 全 240 题次 0 退化）
+
+- **工作现场**：`runs/baseline_1214_0341_626725/night_review/{state.md,baseline.md,iter1.md,iter2.md,report.md}`（修改前快照位于 `snapshots/iter{1,2}/`）。
+- **Iter 1（保留，`refine_predictions.py`）**：`security_map()` 过滤错位纯数字代码污染 + 中文基金 `ChiNameAbbr` 安全映射入口 + `projection` `.*mode` 匹配；`test_refinement.py` 16/16 与干净 `test_offline.sh` 14 脚本 **118 项测试**通过；跨 4 轮独立目录同源回放（均为 `0 退化`）：
+  - R4 (`iter1/r4`, 59/60)：`single` `80.4722 (44/60)` → **`83.1667 (47/60)`**（`+2.6945`, `+3` 官方：`task_196, 322, 382`）。
+  - R3 (`iter1/r3`, 54/60)：`single` `74.4723 (38/60)` → **`74.5557 (39/60)`**（`task_382`）。
+  - R2 (`iter1/r2`, 60/60)：`single` `74.4028 (38/60)` → **`76.1528 (40/60)`**（`task_196, 382`）。
+  - R1 (`iter1/r1`, 51/60)：`single` `68.2663 (35/60)` → **`69.1830 (36/60)`**（`task_371`）。
+- **Iter 2（保留，`refine_predictions.py`）**：`dates_with_audit()` 新增 `_parse_cn_numeral_date`（含 `datetime.date` 校验）；`test_refinement.py` 17/17 与干净 `test_offline.sh` 14 脚本 **119 项测试**通过；跨 4 轮独立目录同源回放（`0 退化`）：
+  - R4 (`iter2/r4`, 59/60)：`dates` `79.8055 (39/60)` → **`80.4167 (40/60)`**；`single` `83.1667 (47/60)` → **`83.7778 (48/60, full=49/part=2/zero=9)`**（`task_402` `0.6333→1.0`；`derived_identity_sha256 = 37f9bfe5794f679c52e0ef1e94e342842b373ac96ac4a3dca714e2d8d81bfee5`）。R1～R3 与 Iter 1 一致且 0 退化。
+- 注：本轮仅改进离线同源后处理，原始全量 `raw` 保持 `78.2777 (39/60)` 不变。
+
+## 2026-12-14 07:00 +08:00 第四轮 B5 公开 60 题独立全量完成（退出码 1，覆盖 59/60，原始 78.2777 / 官方 39/60；同源离线 `single` 80.4722 / 官方 44/60）
+
+- **前置离线与预检**：
+  - `KDD_ENV_FILE=.env.example bash scripts/test_offline.sh`：14 个脚本 **117 项测试**原生通过（`55s`, 退出码 `0`）；`check_environment.py` 四项 `PASS`；`git diff --check` 空。
+  - 在线能力预检（单次执行）：`docs/optimization/preflight_reports/model-check-20261214_034113_019034_c76a27.json`，4 请求 / `2.821s` / `exit=0`，`capability_status=PASS`、`admission_status=PASS`、`route_consistency=consistent`（`ecnu-plus -> qwen4`，`ecnu-max -> deepseek-flash`，识别 `RED`）。
+- **全量运行目录与隔离缓存**：`runs/baseline_1214_0341_626725`，独立空缓存 `cache/b5-rc6fmYWE/full`（跳过 14 题直跑 60 题，墙钟 `11,969.7s` / `3h19m44s`）。
+- **配置与指纹**：冻结 `HEAD=bb50d52`，`KDD_QUALITY_FEATURES=projection,logic,fields,document,video,repair`、`KDD_REPAIR_LIMIT=2`、`KDD_SOLVER_REQUEST_LIMIT=80`、`KDD_TASK_WALL_SECONDS=5400`、`KDD_MAX_STAGE_REQUESTS=0`、`MAX_PARALLEL=4`、`MODEL_MAX_CONCURRENCY=2`、`MODEL_HTTP_TRANSPORT_RETRIES=5`、`MODEL_HTTP_429_RETRIES=5`、`KDD_DOC_CACHE_MODE=readwrite`；`manifest_identity_sha256=4bc5e85e0464448cca276dcd01911eae04e22f519dc4626c40cdc83142c7f39f`、`predictions_sha256=a4b842d3840c406447667f879d7dda61ee77891da88546e5f55aa5c6371e02e4`。
+- **退出完整性**：`exit-code.txt=1`（有效预测 **`59/60`**，0 复用，59 题 `completion.json`/`validation.json`/`prediction.csv` SHA256 与身份全一致）；唯一缺题 **`task_129`**（80 轮调用 109 次 `explore_data`、0 次 `edit_solver`/`run_solver`，触发 `task_request_budget_exhausted`）。
+- **双评分与同源五组消融（均通过 `raw == evaluation.json` 逐题严格交叉校验）**：
+  - **原始 B5 (`raw`)**：**`course_score_100 = 78.277667`（`78.2777`）**、**官方整表 `39/60`（`65.00%`）**、满分 `38`、部分分 `12`、零分 `10`（已完成 59 题均分 `79.6044`）。
+  - **`dates`**（`derived_identity=69a9a160f8cc`）：`79.8055`（`+1.5278`）、`39/60`（full=40/part=10/zero=10；改 3 升 2 降 0：`task_10` 0.45→1.0、`task_389` 0.6333→1.0）。
+  - **`projection`**（`derived_identity=3f1c6aae0cff`）：`78.6110`（`+0.3333`）、**`43/60`（`+4`）**（full=42/part=8/zero=10；改 4 升 4 降 0：`task_48, 133, 200, 279`）。
+  - **`evidence`**（`derived_identity=dfaef057ff10`）：`78.6110`（`+0.3333`）、**`40/60`（`+1`）**（full=39/part=11/zero=10；改 1 升 1 降 0：`task_391`）。
+  - **`single` 联合**（`derived_identity=7feb7a9091c8`）：**`80.4722`（`+2.1945`）**、**`44/60`（`73.33%`, `+5`）**（full=45/part=5/zero=10；改 8 升 7 降 0）。
+- **诊断对照（`diagnostic_only`）**：vs R1（`+18.6503`，9 缺题补齐贡献 `+9.3333` + 50 共同题贡献 `+9.3170`）、vs R2（`+5.4193`，59 共同题贡献 `+7.0860`，因 `task_129` 失 `-1.6667`）、vs R3（`+6.5553`，5 断网补齐贡献 `+5.3610` + 54 共同题贡献 `+1.1943`）、vs 历史基线 `shared_public60_20261026`（`-0.6250`，59 共同题均值 `80.2400 -> 79.6044`）。
+- **质量模块、Repair 与耗时审计**：
+  - 59 份 `validation.json` 终态均为 `unknown`；`doc_relevance` 跳过 `224` 份文档（55 题），抽取 `61` 张表均有来源（0 缺来源），其中 `57` 张 `target_doc_records_unconfirmed`（含 7 题 `doc_conflict_unlinked` 如 `task_18` 保全 100 分），4 张部分关联（0 硬冲突）；`video_evidence` 28 题 `allow_full_db_replacement=False`（`rules_only=24`, `mixed=4`）。
+  - **`repair` 仅 `task_85` 1 题触发**（1 轮 / 29 次 HTTP / `94.58s`），SHA256 核验通过，临时副本重评确认 **修坏**：`round_0`（5 行 `100.0 / PASS`）因 `entity_deduplication` 误修为 `round_1`（3 行 `0.0 / FAIL`，损 `-1.6667` 分）。
+  - HTTP：`token_summary` 总尝试 `3,132`（`http_retries=38`）；JSONL `3,050` 条响应（`200=3,044`, `429=6`；`qwen4=1,260`, `qwen4-35b-a3b=7`, `deepseek-flash=1,777`）；Token 双口径：`20,673,733`（captured solver+repair）vs `47,392,507`（provider_usage 全阶段）；`doc_prepare` 累计 `24,021.8s`（占阶段总耗时 `50.9%`）。详细归因见 `runs/baseline_1214_0341_626725/report.md`。
+
 ## 2026-12-14 三轮波动和多数票复核（离线诊断）
 
 三轮共有 165 个完成题次，最终验证报告为 161 个 unknown、4 个 fail。按检查项统计为 1061 个 unknown、296 个 pass、4 个 fail。760 个文档检查项均为 unknown。将 `validation.json` 的文档名按题号、文件 stem 对齐 `console.log` 中 `doc_relevance ok` 的跳过列表，620 条 `doc_provenance_available` 中分别有 193/194、227/227、199/199 对应已跳过的文档。剩余一条原因未确认。现在按抽取阶段的 `relevant_stems` 核验，未入选文件仅记入 `document_evidence.skipped_docs`。未获得筛选结果时仍检查全部。不能据此声称抽取准确率改善。
@@ -50,7 +216,7 @@ R3 六道缺题按 R2 同题成绩代入的反事实总分约为 79.33，仅供�
 
 ## 2026-12-14 第四轮离线验收
 
-`subset_20261214_021746_585623` 由用户主动中止清理，不据此判断密钥额度。未调用新密钥。`scripts/test_offline.sh` 的 13 个脚本逐项运行共 104 项通过，测试进程将 `EpollSelector.select` 单次等待限制为 50ms。沙箱直接执行默认脚本 125 秒超时，须在实验机复核。使用 `.env.example` 完成预检预览及 B5 14/60 题启动预览。非法负数传输重试配置以退出码 2 拒绝。后续按 [P9](prompts/P9-B5一次跑完.md) 执行，暂无第四轮在线成绩。
+`subset_20261214_021746_585623` 由用户主动中止清理，不据此判断密钥额度。未调用新密钥。`scripts/test_offline.sh` 的 13 个脚本逐项运行共 104 项通过，测试进程将 `EpollSelector.select` 单次等待限制为 50ms。沙箱直接执行默认脚本 125 秒超时，须在实验机复核。使用 `.env.example` 完成预检预览及 B5 14/60 题启动预览。非法负数传输重试配置以退出码 2 拒绝。当时计划按 P9 执行，尚无第四轮在线成绩。
 
 ## 2026-12-13 23:19:42 +08:00 第三轮 60 题 B5 全量完成（退出码 1，覆盖 54/60，课程分 71.7223 / 官方 34/60，已完成 54 题均分 79.69）
 
@@ -175,7 +341,7 @@ R3 六道缺题按 R2 同题成绩代入的反事实总分约为 79.33，仅供�
 
 ## 2026-12-13 01:16:01 +08:00 D7 B0 退出码 1（视频题 HTTP 400 strict 工具冲突，已按协议停机）
 
-- **前置预检（2026-12-13T00:42:07+08:00）**：登记负责人确认别名（`ecnu-plus -> qwen4`、`ecnu-max -> deepseek-flash`）后执行 `python scripts/check_model.py`（4 请求、`2.814s`、退出码 `0`），`capability_status=PASS`、`route_status=verified_alias`、`admission_status=PASS`（报告：[model-check-20261213_004207_261932_5a9dea.json](docs/optimization/preflight_reports/model-check-20261213_004207_261932_5a9dea.json)）。
+- **前置预检（2026-12-13T00:42:07+08:00）**　登记负责人确认别名（`ecnu-plus -> qwen4`、`ecnu-max -> deepseek-flash`）后执行 `python scripts/check_model.py`（4 请求、`2.814s`、退出码 `0`），`capability_status=PASS`、`route_status=verified_alias`、`admission_status=PASS`。见[预检报告](preflight_reports/model-check-20261213_004207_261932_5a9dea.json)。
 - **D7 B0 运行目录**：`runs/subset_20261213_004243_90627`（隔离空缓存 `cache/d7_smoke_20261213/B0`，`KDD_MAX_STAGE_REQUESTS=0`、`KDD_SOLVER_REQUEST_LIMIT=80`、`KDD_RUN_TIMEOUT=1h`）。
 - 主进程墙钟 `2125.7s`（约 35 分 26 秒）。共 376 次 HTTP，`solver=57, doc_prepare=207, doc_relevance=39, table_relevance=33, video_preprocess=30, video_result=10`，HTTP 重试为 0。捕获的 Solver 消息共 1,391,265 tokens，未计全阶段费用。
 - **结果与诊断（`exit-code=1`）**：
@@ -259,5 +425,5 @@ R3 六道缺题按 R2 同题成绩代入的反事实总分约为 79.33，仅供�
 - **结果明细**：
   - `text_tool_roundtrip`（`ecnu-plus`）：`status=PASS`（2 请求, `0.914s`, `http_status=200`, `finish_reason='stop'`），**实际返回 `response_model='qwen4'`** → 与官方公布的 Qwen4-35B-A3B 系列相符但精确响应别名仍待确认（`route_status='unverified'`）；
   - `multimodal_tool_roundtrip`（`ecnu-max`）：**`status=FAIL`**（1 请求, `0.77s`, `http_status=200`, `failed_step='step1'`, `finish_reason='tool_calls'`, `error_type='tool_call_mismatch'`, `error="step1 未返回有效 echo(text='CYAN') 及非空 id"`），**实际返回 `response_model='deepseek-flash'`** → 与官方公布的 DeepSeek-V4.1-Flash-1017 系列相符；原报告将颜色、工具名、参数与工具 ID 报错合并，不足以确认具体失败层级；
-- **报告产物**：[model-check-20261212_231027.json](docs/optimization/preflight_reports/model-check-20261212_231027.json) 与 [docs/model-check.json](docs/model-check.json)（均原样保留）
+- **报告产物**　[独立报告](preflight_reports/model-check-20261212_231027.json) 记录本次结果。本机 `docs/model-check.json` 随后续预检更新。
 - **结论与处置**：目前仍仅此 1 次在线预检且结果为 `FAIL`，**尚未执行第二次在线预检，严禁启动任何在线题目实验，真实分数提升尚未证明**。

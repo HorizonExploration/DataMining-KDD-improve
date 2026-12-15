@@ -10,8 +10,10 @@ import argparse
 import csv
 import json
 import math
+import re
 import sys
 from collections import Counter
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +46,9 @@ COMPARISON_COLUMNS = [
     'cand_requests',
     'base_total_tokens',
     'cand_total_tokens',
+    'base_http_attempts', 'cand_http_attempts',
+    'solver_input_match', 'solver_input_differences',
+    'base_causes', 'cand_causes', 'base_scorer_conflict', 'cand_scorer_conflict',
     'missing_stats_reason',
 ]
 
@@ -105,10 +110,11 @@ def _load_run_metadata(run_dir: Path) -> dict[str, Any]:
     if ts_path.is_file():
         try:
             ts = _load_json(ts_path)
-            if isinstance(ts, dict) and isinstance(ts.get('tasks'), list):
-                token_summary = {item.get('task_id'): item for item in ts['tasks'] if isinstance(item, dict) and item.get('task_id')}
-            elif isinstance(ts, dict) and isinstance(ts.get('per_task'), dict):
-                token_summary = ts['per_task']
+            tasks = ts.get('per_task', ts.get('tasks')) if isinstance(ts, dict) else None
+            if isinstance(tasks, list):
+                token_summary = {item['task_id']: item for item in tasks if isinstance(item, dict) and item.get('task_id')}
+            elif isinstance(tasks, dict):
+                token_summary = tasks
         except (OSError, ValueError):
             token_summary = None
     return {
@@ -267,6 +273,8 @@ REQUIRED_IDENTITY_CFG_KEYS = (
     'MAX_PARALLEL',
     'MODEL_MAX_CONCURRENCY',
     'KDD_QUALITY_FEATURES',
+    'KDD_SOLVER_PROMPT',
+    'KDD_JOIN_DIAGNOSTICS',
     'KDD_REPAIR_LIMIT',
     'KDD_QUALITY_POLICY_VERSION',
     'KDD_SOLVER_REQUEST_LIMIT',
@@ -373,6 +381,8 @@ def _validate_manifest_complete(label: str, man: Any, public_set: set[str], eval
         empty_req = [k for k in REQUIRED_NONEMPTY_CFG_KEYS if not str(cfg.get(k, '')).strip()]
         if missing_keys or empty_req:
             reasons.append(f'{label}_incomplete_configuration:{",".join(sorted(set(missing_keys + empty_req)))}')
+        if cfg.get('KDD_SOLVER_PROMPT') not in ('champion', 'p13', 'p14') or cfg.get('KDD_JOIN_DIAGNOSTICS') not in ('0', '1'):
+            reasons.append(f'{label}_invalid_solver_settings')
         if str(cfg.get('ASR_BACKEND', '')).strip() == 'local':
             asr = ident.get('asr_weights')
             if not isinstance(asr, dict) or not asr or not all(isinstance(v, str) and bool(v) for v in asr.values()):
@@ -478,8 +488,15 @@ def _build_comparability(base_dir: Path, cand_dir: Path, base_eval: dict, cand_e
         if canon_ev and (b_ev_h.get('course_sha256') != canon_ev.get('course_sha256') or b_ev_h.get('official_sha256') != canon_ev.get('official_sha256')):
             non_comparable_reasons.append('evaluator_differs_from_canonical')
 
-    _validate_eval_prediction_binding('base', base_dir, base_eval['task_ids'], b_raw, non_comparable_reasons, warnings)
-    _validate_eval_prediction_binding('cand', cand_dir, cand_eval['task_ids'], c_raw, non_comparable_reasons, warnings)
+    if b_raw.get('score_basis') == 'refine_single':
+        policies = [(man or {}).get('final_policy') for man in (b_man, c_man)]
+        if not policies[0] or policies[0] != policies[1]:
+            non_comparable_reasons.append('refinement_policy_missing_or_different')
+        if not b_raw.get('complete') or not c_raw.get('complete'):
+            non_comparable_reasons.append('incomplete_refinement')
+    else:
+        _validate_eval_prediction_binding('base', base_dir, base_eval['task_ids'], b_raw, non_comparable_reasons, warnings)
+        _validate_eval_prediction_binding('cand', cand_dir, cand_eval['task_ids'], c_raw, non_comparable_reasons, warnings)
 
     if not b_man or not c_man:
         warnings.append('缺少 run_manifest.json, 无法核验源码/输入/模型配置一致性 (仅作诊断对比)')
@@ -505,7 +522,7 @@ def _build_comparability(base_dir: Path, cand_dir: Path, base_eval: dict, cand_e
 
         b_cfg = b_id.get('configuration', {}) if isinstance(b_id.get('configuration'), dict) else {}
         c_cfg = c_id.get('configuration', {}) if isinstance(c_id.get('configuration'), dict) else {}
-        quality_keys = {'KDD_QUALITY_FEATURES', 'KDD_REPAIR_LIMIT', 'KDD_QUALITY_POLICY_VERSION'}
+        quality_keys = {'KDD_QUALITY_FEATURES', 'KDD_REPAIR_LIMIT', 'KDD_SOLVER_PROMPT', 'KDD_JOIN_DIAGNOSTICS'}
         for key in sorted(set(b_cfg) | set(c_cfg)):
             if b_cfg.get(key) != c_cfg.get(key):
                 diff = {'base': b_cfg.get(key), 'cand': c_cfg.get(key)}
@@ -553,15 +570,25 @@ def compare_runs(
     cand_dir: Path,
     out_dir: Path,
     allow_scope_mismatch: bool = False,
+    raw: bool = False,
 ) -> dict[str, Any]:
     base_dir = base_dir.resolve()
     cand_dir = cand_dir.resolve()
     out_dir = out_dir.resolve()
 
-    base_eval = _load_eval_bundle(base_dir, 'base')
-    cand_eval = _load_eval_bundle(cand_dir, 'cand')
     base_meta = _load_run_metadata(base_dir)
     cand_meta = _load_run_metadata(cand_dir)
+    use_final = not raw and any(
+        (directory / 'final').exists() or (meta['manifest'] or {}).get('final_policy')
+        for directory, meta in ((base_dir, base_meta), (cand_dir, cand_meta))
+    )
+    basis = 'final' if use_final else '.'
+    base_eval = _load_eval_bundle(base_dir / basis, 'base')
+    cand_eval = _load_eval_bundle(cand_dir / basis, 'cand')
+    if use_final:
+        from refine_predictions import verify_final
+        for directory, bundle, meta in ((base_dir, base_eval, base_meta), (cand_dir, cand_eval, cand_meta)):
+            verify_final(directory, bundle['raw'], meta['manifest'])
 
     comp = _build_comparability(base_dir, cand_dir, base_eval, cand_eval, base_meta, cand_meta)
     if comp['scope_mismatch'] and not allow_scope_mismatch:
@@ -637,9 +664,31 @@ def compare_runs(
 
         b_info = _task_runtime_info(base_dir, tid, base_meta)
         c_info = _task_runtime_info(cand_dir, tid, cand_meta)
+        diagnostics = {}
+        evidence = []
+        for label, directory, meta, score, passed in (
+            ('base', base_dir, base_meta, b_c100, b_pass),
+            ('cand', cand_dir, cand_meta, c_c100, c_pass),
+        ):
+            stats = (meta['token_summary'] or {}).get(tid) or {}
+            diagnostics[f'{label}_http_attempts'] = stats.get('total_http_attempts', '')
+            evidence.append(stats.get('solver_evidence') or {})
+            gold = Path(__file__).resolve().parents[1] / 'data/DataSpace-Benchmark/output' / tid / 'gold.csv'
+            prediction = directory / basis / 'predictions' / tid / 'prediction.csv'
+            causes = ['unavailable']
+            if (directory / 'exit-code.txt').is_file() and re.fullmatch(r'task_\d+', tid) and gold.is_file():
+                causes = classify_prediction_errors(gold, prediction)['causes']
+            diagnostics[f'{label}_causes'] = '|'.join(causes)
+            diagnostics[f'{label}_scorer_conflict'] = passed != math.isclose(score, 100.0)
+        fields = ('data', 'selection', 'video', 'context')
+        available = all(isinstance(item, dict) and all(item.get(key) for key in fields) for item in evidence)
+        differences = [key for key in fields if evidence[0][key] != evidence[1][key]] if available else []
+        diagnostics['solver_input_match'] = ('different' if differences else 'same') if available else 'unknown'
+        diagnostics['solver_input_differences'] = '|'.join(differences)
         reasons = sorted(set([f'base:{r}' for r in b_info['missing_reasons']] + [f'cand:{r}' for r in c_info['missing_reasons']]))
 
         rows.append({
+            **diagnostics,
             'task_id': tid,
             'base_course_100': b_c100,
             'cand_course_100': c_c100,
@@ -691,10 +740,12 @@ def compare_runs(
 
     summary = {
         'base_run_dir': str(base_dir),
+        'score_basis': 'refine_single' if use_final else 'raw',
         'cand_run_dir': str(cand_dir),
         'base_task_count': len(base_eval['task_ids']),
         'cand_task_count': len(cand_eval['task_ids']),
         'compared_task_count': n,
+        'solver_input_match': dict(Counter(row['solver_input_match'] for row in rows)),
         'only_in_base': sorted(set(base_eval['task_ids']) - set(cand_eval['task_ids'])),
         'only_in_cand': sorted(set(cand_eval['task_ids']) - set(base_eval['task_ids'])),
         'lambda': base_eval['raw'].get('lambda'),
@@ -726,12 +777,97 @@ def compare_runs(
     return summary
 
 
+def _normalize_cell_for_format(val: str) -> str:
+    s = str(val or '').strip()
+    if not s:
+        return ''
+    low = s.casefold()
+    s_date = re.sub(r'^(\d{4}-\d{2}-\d{2})[T\s]00:00:00(?:\.0+)?$', r'\1', s)
+    if s_date != s:
+        return s_date
+    if re.fullmatch(r'-?(?:0|[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)(?:\.\d+)?', s):
+        numeric = format(Decimal(s.replace(',', '')), 'f')
+        return numeric.rstrip('0').rstrip('.') if '.' in numeric else numeric
+    return low
+
+
+def classify_prediction_errors(
+    gold_csv: Path,
+    pred_csv: Path,
+    *,
+    course_score: float | None = None,
+    official_passed: bool | None = None,
+) -> dict[str, Any]:
+    """Read-only multi-label error classifier separating structure, cardinality, order, and format."""
+    causes: list[str] = []
+    scorer_conflict = False
+    if course_score is not None and official_passed is not None:
+        scorer_conflict = official_passed != math.isclose(course_score, 100.0)
+
+    def _read_table(path: Path) -> list[list[str]] | None:
+        if not path.is_file():
+            return None
+        try:
+            with path.open(encoding='utf-8-sig', newline='') as f:
+                rows = list(csv.reader(f, strict=True))
+            return rows if rows and rows[0] and all(len(row) == len(rows[0]) for row in rows) else None
+        except (OSError, UnicodeError, csv.Error):
+            return None
+
+    gold_tbl = _read_table(Path(gold_csv))
+    pred_tbl = _read_table(Path(pred_csv))
+    if gold_tbl is None or pred_tbl is None:
+        causes.append('missing_or_invalid')
+        return {
+            'causes': causes,
+            'first_provable': 'missing_or_invalid',
+            'scorer_conflict': scorer_conflict,
+            'course_score': course_score,
+            'official_passed': official_passed,
+        }
+
+    g_cols, p_cols = len(gold_tbl[0]), len(pred_tbl[0])
+    g_rows, p_rows = gold_tbl[1:], pred_tbl[1:]
+    if g_cols != p_cols:
+        causes.append('column_mismatch')
+    if len(g_rows) != len(p_rows):
+        causes.append('row_count_mismatch')
+
+    if g_cols == p_cols and len(g_rows) == len(p_rows):
+        raw_g = [tuple(str(c).strip() for c in r) for r in g_rows]
+        raw_p = [tuple(str(c).strip() for c in r) for r in p_rows]
+        if raw_g != raw_p:
+            norm_g = [tuple(_normalize_cell_for_format(c) for c in r) for r in g_rows]
+            norm_p = [tuple(_normalize_cell_for_format(c) for c in r) for r in p_rows]
+            if Counter(raw_g) == Counter(raw_p):
+                causes.append('order_mismatch')
+            elif Counter(norm_g) == Counter(norm_p):
+                if norm_g != norm_p:
+                    causes.append('order_mismatch')
+                causes.append('format_mismatch')
+            elif all(Counter(left) == Counter(right) for left, right in zip(zip(*norm_g), zip(*norm_p))):
+                causes.append('duplicate_or_pairing_mismatch')
+            else:
+                causes.append('unresolved_relation_mismatch')
+
+    return {
+        'causes': causes,
+        'first_provable': causes[0] if causes else ('scorer_conflict_only' if scorer_conflict else 'none'),
+        'scorer_conflict': scorer_conflict,
+        'course_score': course_score,
+        'official_passed': official_passed,
+        'gold_shape': [len(g_rows), g_cols],
+        'pred_shape': [len(p_rows), p_cols],
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('base_run', type=Path)
     parser.add_argument('cand_run', type=Path)
     parser.add_argument('--out-dir', type=Path, required=True)
     parser.add_argument('--allow-scope-mismatch', action='store_true')
+    parser.add_argument('--raw', action='store_true', help='显式比较原始求解分，不用于融合验收')
     args = parser.parse_args()
     try:
         summary = compare_runs(
@@ -739,11 +875,13 @@ def main() -> int:
             args.cand_run,
             args.out_dir,
             allow_scope_mismatch=args.allow_scope_mismatch,
+            raw=args.raw,
         )
     except ValueError as err:
         raise SystemExit(str(err))
     print(json.dumps({
         'compared_task_count': summary['compared_task_count'],
+        'score_basis': summary['score_basis'],
         'metrics': summary['metrics'],
         'warnings': summary['comparability']['warnings'],
     }, ensure_ascii=False, indent=2))

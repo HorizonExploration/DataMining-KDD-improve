@@ -10,37 +10,38 @@ flowchart TD
     E --> F
     F --> G[数据探索 / DuckDB / solver.py]
     G --> H[prediction.csv + 完成凭据]
-    H --> I[进程结束后独立评测]
-    I --> J[课程列匹配分 + 官方整表准确率]
+    H --> I[单源 Refine：日期、源表核对、投影]
+    I --> J[实时只读预览 / 退出后最终双评分]
 ```
 
 ## 核心入口
 
 | 文件 | 职责 |
 |---|---|
-| `champion/src/data_agent_baseline/zz_agent_v2.py` | 批量任务、工具循环、阶段计时与完成记录 |
+| `champion/src/data_agent_baseline/zz_agent_v2.py` | 批量任务、单循环控制、阶段计时与统一提交出口 `commit_task_prediction` |
+| `tools_v2/solver_progress.py` | `lite` 轨迹校准收敛控制（静态 `tools` 定义、执行前原子探查闸门、1 次 schema 恢复与有界早停） |
 | `tools_v2/general_tools.py` | 模型配置、按视频输入路由、客户端构造 |
 | `tools_v2/model_http.py` | 异步限流、429 与瞬态传输异常指数退避、阶段请求预算、脱敏请求用量 |
 | `tools_v2/speed_runtime.py` | 同步/异步共享预算、冷却恢复、后台视频单路执行 |
 | `tools_v2/artifact_cache.py` | 文档缓存指纹、完整性检查与原子写入 |
-| `tools_v2/runtime_config.py` / `quality_config.py` | 统一三层配置解析（显式环境 > `.env` > 兜底默认值）、参数校验与质量开关策略 |
-| `tools_v2/run_state.py` | 源码、输入、模型、质量配置、双评分器指纹和完成凭据 |
-| `tools_v2/output_contract.py` | 共享最小输出契约、多列/受保护列语义、投影与逻辑护栏提示（在线与离线共用单一真相源） |
-| `tools_v2/output_finalize.py` | 在线投影与内部 `record_id` 溯源保护（复用 `output_contract` 保护规则） |
-| `tools_v2/output_validate.py` | 独立 DuckDB 统计复算、三值逻辑与纯数值格式污染校验（`pass/fail/unknown`） |
-| `tools_v2/field_disambiguation.py` / `doc_evidence.py` / `repair_controller.py` | 字段消歧、文档原文指标核验、异常安全有界修正与回退 |
+| `tools_v2/runtime_config.py` / `quality_config.py` | `p14-v1` 分别解析执行保护、提示版本和 JOIN 诊断，三者纳入运行身份 |
+| `agents_v2/solver_agent.py` / `tools_v2/explore_tool.py` | `KDD_SOLVER_PROMPT` 选择提示，`KDD_JOIN_DIAGNOSTICS` 控制附加统计，均不依赖收敛控制器 |
+| `tools_v2/run_state.py` | 源码、输入、模型、质量配置、双评分器指纹、`lite` 轻量结构校验 `validate_prediction_structural` 与完成凭据 |
 | `doc_tools/doc_prepare.py` | 文档抽取、缓存使用和结构化表生成 |
 | `video/frame_html_tool.py` | 视频截图转版面文本，继承任务模型与线程上下文 |
-| `scripts/run_tasks.sh` / `live_progress.py` / `check_model.py` | 一键实验预设入口（`--b0`/`--b5`/`--all`/`--focus14`/`--live-score`/`--refine`）、只读可视化进度条与得分看板、双路能力与路由准入预检 |
-| `scripts/refine_predictions.py` / `source_checks.py` / `benchmark_replay.py` | 零模型请求的离线确定性后处理（`dates`/`projection`/`evidence`）、只读源表核对、派生身份绑定与同源五组消融回放（单向依赖 `champion/src/.../tools_v2`） |
+| `scripts/run_tasks.sh` / `live_progress.py` / `check_model.py` | 实验入口、独立看板、双路预检；`--live-score` 和 `--refine` 仅为兼容参数 |
+| `scripts/refine_predictions.py` / `source_checks.py` / `output_contract.py` | 确定性单源处理：日期 → 来源证据 → 投影。只读任务上下文，不使用模型或评分反馈 |
+| `scripts/evaluate_run.py` / `compare_runs.py` / `benchmark_replay.py` | 退出后固定快照双评分；新运行默认比较融合结果，`compare_runs.py --raw` 仅作原始诊断。五组消融独立输出 |
+| `scripts/diagnose_doc_extraction.py` / `check_responses.py` | 只读上游文档抽取诊断（跳过/稀疏/失败/已证漏段/来源不足）与历史日志路由异常巡检 |
 
 表中 `tools_v2/`、`doc_tools/`、`video/` 相对 `champion/src/data_agent_baseline/`，`scripts/` 相对仓库根目录。
 
-## 在线与离线边界（P10 融合规范）
+## 在线与离线边界
 
-- `KDD_QUALITY_FEATURES`（在线 B5 开关）与 `--refine`（离线确定性后处理）完全独立：`--refine` 仅作用于 `--all` 退出后派生目录，不改变原始求解路径，也**不等于**启用 B5。
-- 共享输出契约（`output_contract.py`）属于 `champion/src` 推理身份，影响在线行为的改动自动更新 `run_identity`；纯离线后处理脚本（`refine_predictions.py` / `source_checks.py` / `benchmark_replay.py`）单独计入派生身份 `derived_identity_sha256`，仅修改离线规则不会破坏历史运行凭据的验证与回放。
-- 当前统一实验流程见 [S4 实验协议](optimization/S4_EXPERIMENT_PROTOCOL.md) 与 [P9 执行指令](optimization/prompts/P9-B5一次跑完.md)。
+- B0 与 Lite 共享任务循环。Lite 按模型轮计算停滞，工具定义保持静态。`run_solver` 清理上一次候选，Lite 将成功执行的脚本和 CSV 哈希绑定到提交检查。视频直接写表单独标注，结构通过不代表业务正确。
+- `scripts/output_contract.py` 仅供离线 Refine 识别目标列与保护列。它与规则脚本进入派生身份，改动不改变在线源码指纹。所有题集共用 `refine_table` 和 `score_snapshot`。看板在临时目录计分，退出后原子发布 `final/`。根目录原始分用于诊断，不回流 Agent。
+- 文档抽取在 `doc_tools/fanout_struct.py` 保护原始日期、缺失标记和金额单位，转换失败保留原值并避免错误复用。`scripts/diagnose_doc_extraction.py` 只读诊断，不能据此修改预测。
+- 研发状态见[任务清单](../intro-plan/optimize-plan/optimization_backlog.csv)，验收见[实验协议](optimization/S4_EXPERIMENT_PROTOCOL.md)。
 
 ## 本项目新增与适配
 

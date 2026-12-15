@@ -42,40 +42,43 @@ chmod 600 .env
 
 在本机编辑 `.env` 填入 `MODEL_API_KEY`，不要将令牌写入 README、日志、命令历史或提交。默认模板为文本 plus、视频 max，四题并行、请求合计上限二。它们是不同层级的并发参数。
 
-先执行非计费预览（三层优先级：显式环境变量 > `.env` > 代码兜底默认值）：
+先做非计费预览。`--lite` 在加载 `.env` 前设置运行预设，覆盖方式见[运行说明](加速运行与断点续跑.md)：
 
 ```bash
-bash scripts/run_tasks.sh --b5 --all --live-score --dry-run
+KDD_SOLVER_PROMPT=p14 KDD_JOIN_DIAGNOSTICS=0 bash scripts/run_tasks.sh --lite --all --dry-run
 ```
 
-再执行会调用模型的验证：
+获得授权并确定请求与时间预算后，再做双路预检。下列命令逐条执行，预检失败或路由未确认时停止。示例题并非全量运行的必经步骤。
 
 ```bash
 python scripts/check_model.py
 bash scripts/run_tasks.sh --b0 task_44 --live
-bash scripts/run_tasks.sh --b5 task_102 --live
+bash scripts/run_tasks.sh --lite task_102 --live
 ```
 
-文本工具验证不等于视频端到端验证。本轮故障正是文本成功而 plus 图片请求失败；确认视频帧、工具调用与最终 CSV 都可用后再运行全量。
+预检验证文本和图像的工具往返及模型路由，不验证剩余额度或完整视频流程。全量前确认额度及缓存目录。
 
 ## 全量、日志与评分
 
 ```bash
-PYTHONUNBUFFERED=1 KDD_RUN_TIMEOUT=24h bash scripts/run_tasks.sh --all
+KDD_SOLVER_PROMPT=p14 KDD_JOIN_DIAGNOSTICS=0 KDD_RUN_TIMEOUT=24h bash scripts/run_tasks.sh --lite --all
 ```
 
-保存启动时打印的实验目录。`console.log` 实时追加进度，`predictions/` 保存归档输出，`temp/logs/` 保存工具反馈、耗时及脱敏用量。普通新建实验结束后手动执行：
+保存启动时打印的目录为 `RUN_DIR`。`console.log` 记录进度，`predictions/` 保存原始输出。新实验默认实时展示融合分，退出后自动生成 `final/predictions/` 与 `final/evaluation.json`。确认退出码为 0 且全量凭据齐全后，可用下列命令复核；若 `final/` 缺失，此命令会尝试生成并更新评分，不是只读查询。
 
 ```bash
-python scripts/evaluate_run.py runs/<实验目录>
+python scripts/evaluate_run.py "$RUN_DIR"
 ```
 
-不要让 Agent 读取 gold 或把答案路径加入输入。评分脚本在进程退出记录存在后才读取 gold。具体续跑方式见[运行说明](加速运行与断点续跑.md)。
+只有独立看板和退出后评分器能读 gold，不向 Solver、Refine 或调度决策反馈评分。异常退出时先看[续跑说明](加速运行与断点续跑.md)，不要重写历史归档。
 
-## 无数据、无令牌的离线检查
+## 无令牌的离线检查
 
 ```bash
-bash scripts/test_offline.sh
+unset MODEL_API_KEY
+export KDD_ENV_FILE=.env.example
+python scripts/test_check_model.py  # 模拟预检，安装依赖后即可执行
+bash scripts/test_offline.sh        # 完整回归须先执行上文的 prepare_assets.py data
 ```
 
-这组检查使用临时数据与模拟 HTTP，不下载基准数据或调用模型。`check_environment.py` 则实际验证本地表格、SQL、PDF、FFmpeg/PyAV 和 Agent 导入能力。
+完整回归包含本地公开题单、输入指纹、合成数据和模拟 HTTP 测试，不下载数据或调用模型。`check_environment.py` 另行验证表格、SQL、PDF、FFmpeg/PyAV 和 Agent 导入能力。

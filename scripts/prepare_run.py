@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT / 'champion/src/data_agent_baseline'))
 from tools_v2.artifact_cache import atomic_json, digest_json
 from tools_v2.quality_config import resolve_quality_settings
 from tools_v2.run_state import run_identity, reuse_predictions
+from refine_predictions import final_policy
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--resume', type=Path)
@@ -42,6 +43,7 @@ atomic_json(run / 'run_manifest.json', {
     'identity_sha256': digest_json(identity),
     'tasks': tasks,
     'quality_settings': quality_settings,
+    'final_policy': final_policy(ROOT),
     'budget_policy': {
         'solver_request_limit': identity['configuration']['KDD_SOLVER_REQUEST_LIMIT'],
         'max_stage_requests': identity['configuration']['KDD_MAX_STAGE_REQUESTS'],

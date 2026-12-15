@@ -2,13 +2,12 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
-import continue_b5 as runner
+import check_responses as runner
 import check_model
 
 
-class ContinuationTests(unittest.TestCase):
+class ResponseTests(unittest.TestCase):
     def test_preflight_and_monitor_share_exact_response_names(self):
         with tempfile.TemporaryDirectory() as directory:
             run = Path(directory)
@@ -32,18 +31,6 @@ class ContinuationTests(unittest.TestCase):
                 step2_attempted=True, confirmed_aliases=check_model.DEFAULT_CONFIRMED_MODEL_ALIASES)
             self.assertEqual(result['route_status'], 'inconsistent')
 
-    def test_promotion(self):
-        base = dict(course=45, passed=2, zeros=3, requests=250)
-        for changes, expected in [
-            ({'requests': 100}, False), ({'course': 46}, True),
-            ({'passed': 3}, True), ({'zeros': 2}, True),
-            ({'course': 49, 'passed': 1}, False),
-            ({'course': 49, 'zeros': 4}, False),
-            ({'course': 40, 'passed': 3}, False),
-        ]:
-            with self.subTest(changes=changes):
-                self.assertEqual(runner.promote(base, base | changes), expected)
-
     def test_routes_and_stops(self):
         with tempfile.TemporaryDirectory() as directory:
             run = Path(directory)
@@ -62,20 +49,16 @@ class ContinuationTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 runner.check_responses(run)
 
-    def test_subprocess_and_repeat_guard(self):
+    def test_partial_line_only_allowed_during_run(self):
         with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory) / 'subset_fake'
-            base.mkdir()
-            (base / 'versions.txt').touch()
-            command = ['bash', '-c', 'mkdir "$1"/subset_fake_$$', 'bash', directory]
-            env = {'KDD_DOC_CACHE_DIR': str(base / 'cache')}
-            with patch.dict(runner.os.environ, env), patch.object(runner.socket, 'getaddrinfo'), \
-                    patch.object(runner, 'assess', return_value={'course': 30}):
-                run, result = runner.launch(base, 'smoke', command, {}, [])
-                self.assertEqual(result['course'], 30)
-                self.assertEqual(run.parent, base.parent)
-                with self.assertRaises((RuntimeError, FileExistsError)):
-                    runner.launch(base, 'smoke', command, {}, [])
+            run = Path(directory)
+            path = run / 'temp/logs/model_requests.jsonl'
+            path.parent.mkdir(parents=True)
+            path.write_text('{"status":')
+            self.assertEqual(runner.check_responses(run), 0)
+            (run / 'exit-code.txt').write_text('0')
+            with self.assertRaisesRegex(RuntimeError, '末行不完整'):
+                runner.check_responses(run)
 
 
 if __name__ == '__main__':

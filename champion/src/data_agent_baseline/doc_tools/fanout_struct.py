@@ -17,6 +17,8 @@ backend 走 pydantic-ai 的 ``Agent`` (output_type=str), 由调用方注入 mode
 from __future__ import annotations
 
 import asyncio
+import calendar
+import datetime as _dt
 import json
 import multiprocessing as mp
 import queue as _queue
@@ -264,6 +266,7 @@ WORKER_SYSTEM = """你是 doc 结构化的 section worker. 单次任务: 把指�
   - 这列仅用于审计回溯, 不影响数据语义; 但务必如实填你实际抽取所依据的那一行, 不要编造.
 
 抽取要点:
+  - 保留近似、上下界等限定词及精度，不能把估计值写成确数。名称、目标、说明等文本字段逐字摘录，不改写或概括。
   - 中文数字 → 阿拉伯数字归一. 其他数值**保留 doc 原文形式**, 不要主动加/去单位、不要改
     小数位、不要把百分号去掉. 列签名匹配对格式敏感, 改格式会破坏下游评测.
   - **doc 显式声明的特殊格式必须原样保留**: 当 doc 正文对某字段明确说明它采用某种特殊书写
@@ -1097,7 +1100,7 @@ NORMALIZER_SYSTEM = """你是 doc 结构化的归一化代码生成器. 给你**
     再处理 '亿元'/'万元' (会把 '亿元' 里的 '元' 先删掉导致换算失效). 推荐用 re 或 endswith 精确判断单位后,
     去掉单位字符、去掉千分位逗号、再乘以对应倍数 (亿=1e8, 万=1e4), 输出纯数字字符串.
   - 日期 → ISO 'YYYY-MM-DD': 用 re 抽年份, 再按 "第一/二/三/四季度末"、"年中"、"上半年"、"财年/日历年结束"、
-    "最后一个交易日"、"X 月 Y 日" 等说法映射到对应月日. 已是 'YYYY-MM-DD' 的直接抽出返回.
+    "最后一个交易日"、"X 月 Y 日" 等说法映射到对应月日. 已是 'YYYY-MM-DD' 的直接抽出返回. **分支顺序铁律**: 先匹配明确"月+日+年"与明确"月+年"(含 `'end of May in the year 2006'`), 再匹配季度, 最后才匹配仅含 `calendar year`/`year YYYY` 的年末规则; 严禁让宽泛的 `year YYYY` 分支覆盖已含具体月份的文本.
   - 百分比: 看目标描述决定是"去百分号保留数值" (如 '98.3%' → '98.3') 还是"转 0~1 小数" (如 '98.3%' → '0.983').
   - 数值清洗: 去千分位逗号、去单位后缀、保留负号与小数位.
   - 数值输出格式 (除非目标格式另有明示, 按此默认, 别自行加减小数位):
@@ -1124,13 +1127,17 @@ def _extract_python(text: str) -> str | None:
     return None
 
 
+def _skip_normalization(value: str | None) -> bool:
+    return value is None or str(value).strip().casefold() in {"", "null", "nan", "n/a", "na", "不适用", "未明确"}
+
+
 def _distinct_nonnull(rows: list[dict[str, str]], col: str, limit: int = 300) -> list[str]:
     """收集某列全部 distinct 非空原值 (保持首次出现顺序), 上限 limit 防 prompt 过长."""
     seen: set[str] = set()
     out: list[str] = []
     for r in rows:
         v = r.get(col)
-        if v is None or v == "" or v == "NULL":
+        if _skip_normalization(v):
             continue
         if v in seen:
             continue
@@ -1156,8 +1163,282 @@ def _classify_transform_output(out: Any, original: str) -> tuple[str, str]:
     return original, "bad"
 
 
+_ISO_DATE_RE = re.compile(r"^(\d{4})[-/](\d{1,2})(?:[-/](\d{1,2}))?$")
+_CN_YEAR_DIGIT_MAP = {
+    "零": 0, "〇": 0, "○": 0, "O": 0, "o": 0, "０": 0,
+    "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9,
+}
+_CN_NUM_CHAR_MAP = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+_CN_YEAR_RE = re.compile(r"(?<![零〇○Oo０一二三四五六七八九])([一二][零〇○Oo０一二三四五六七八九]{3})(?=\s*年)")
+_CN_FULL_DATE_RE = re.compile(
+    r"(?<![零〇○Oo０一二三四五六七八九])([一二][零〇○Oo０一二三四五六七八九]{3})\s*年(?:\s*的)?\s*"
+    r"(十[一二]?|[一二三四五六七八九]|1[0-2]|0?[1-9])\s*月\s*"
+    r"([一二三]?十[一二三四五六七八九]?|[一二三四五六七八九]|[123]\d|0?[1-9])\s*[日号]"
+)
+_ARABIC_FULL_DATE_RE = re.compile(
+    r"(?<!\d)((?:19|20)\d{2})\s*年(?:\s*的)?\s*(1[0-2]|0?[1-9])\s*月\s*([1-9]\d?)\s*[日号]"
+)
+_CN_YM_ONLY_RE = re.compile(
+    r"^(?:[一二][零〇○Oo０一二三四五六七八九]{3}|(?:19|20)\d{2})\s*年\s*"
+    r"(?:十[一二]?|[一二三四五六七八九]|1[0-2]|0?[1-9])\s*月\s*$"
+)
+_DATE_DAY_ANCHOR_RE = re.compile(
+    r"月末|月底|月初|年初|年底|年末|年中|上半年|下半年|上旬|中旬|下旬|"
+    r"第[一二三四五]?个?(?:星期|周|礼拜|交易日)|星期[一二三四五六日天]|周[一二三四五六日]|"
+    r"最后一个交易日|\b(?:end|start|beginning|first\s+day|last\s+day|final\s+day)\s+of\b",
+    re.I,
+)
+_DATE_RANGE_CONN_RE = re.compile(r"(?:年.*月.*(?:至|到|—|~)|[日号]\s*(?:至|到|—|~|-)\s*)")
+_DATE_RANGE_ENDPOINT_RE = re.compile(r"结束|截止|至期末|截至|末|last\s+day|end\s+of", re.I)
+_EN_MONTH_MAP = {
+    "january": 1, "jan": 1,
+    "february": 2, "feb": 2,
+    "march": 3, "mar": 3,
+    "april": 4, "apr": 4,
+    "may": 5,
+    "june": 6, "jun": 6,
+    "july": 7, "jul": 7,
+    "august": 8, "aug": 8,
+    "september": 9, "sept": 9, "sep": 9,
+    "october": 10, "oct": 10,
+    "november": 11, "nov": 11,
+    "december": 12, "dec": 12,
+}
+_EN_MONTH_RE = re.compile(
+    r"\b(january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|"
+    r"august|aug|september|sept|sep|october|oct|november|nov|december|dec)\b",
+    re.I,
+)
+_CN_KANJI_MONTH_MAP = {
+    "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6,
+    "七": 7, "八": 8, "九": 9, "十": 10, "十一": 11, "十二": 12,
+}
+_CN_MONTH_RE = re.compile(r"(?<!\d)(1[0-2]|0?[1-9])\s*月|(十[一二]|[一二三四五六七八九十])月")
+_QUARTER_MONTH_MAP = {"1": 3, "2": 6, "3": 9, "4": 12, "first": 3, "second": 6, "third": 9, "fourth": 12, "一": 3, "二": 6, "三": 9, "四": 12}
+_STRICT_THOUSANDS_COMMA_RE = re.compile(r"-?(?:0|[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d*)(?:\.\d+)?")
+_THOUSANDS_DOC_HINT_RE = re.compile(r"千分位|comma", re.I)
+_THOUSANDS_STRIP_TASK_RE = re.compile(r"不带千分位|去千分位|不含千分位|without\s+commas?|no\s+commas?", re.I)
+_NUMERIC_TASK_RE = re.compile(
+    r"数值|整数|浮点|金额|资金|股数|股本|股份数|数量|总额|净额|费用|总费|收入|利润|负债|资产|资本|市值|比例|比率|"
+    r"(?:单位|[(（])\s*(?:元|亿元|万元|股|万股|CNY|USD|RMB)\b|\b(?:int|integer|float|numeric|decimal|amount|shares|count)\b",
+    re.I,
+)
+_NUMERIC_KEEP_COMMA_RE = re.compile(
+    r"保留千分位|(?<![不无])(?:带|含)千分位|with\s+commas?|keep\s+commas?|文本型|纯文本|字符串类型|列表|逗号分隔",
+    re.I,
+)
+_SCHEMA_UNIT = re.compile(r"单位\s*[:：为]?\s*(百万元|亿元|万元|元|万股|股)(?=[\s,，;；。)）]|$)")
+_QUALIFIED_NUMBER = re.compile(
+    r"^(?:约为?|大约|近|超过|不足|至少|至多|[<>≤≥≈~]|(?:approximately|about|over|nearly|at least|up to)\s+)"
+    r"\s*[=+-]?\s*\d", re.I,
+)
+
+
+def _literal_amounts(plan: dict, col: str, values: list[str]) -> dict[str, str]:
+    """Strip only an explicit, identical source/target unit. Never infer a scale."""
+    schema = plan.get("schema")
+    spec = schema.get(col) if isinstance(schema, dict) else None
+    if not isinstance(spec, dict) or _identifier_column(plan, col):
+        return {}
+    formats = plan.get("column_normalize")
+    rule = formats.get(col) if isinstance(formats, dict) else None
+    target_format = str(rule.get("target_format") or "") if isinstance(rule, dict) else ""
+    target = str(spec.get("task_meaning") or "")
+    units = set(_SCHEMA_UNIT.findall(target))
+    if (len(units) != 1 or units != set(_SCHEMA_UNIT.findall(str(spec.get("doc_meaning") or "")))
+            or not _NUMERIC_TASK_RE.search(target) or _NUMERIC_KEEP_COMMA_RE.search(target)
+            or set(_SCHEMA_UNIT.findall(target_format)) - units
+            or re.search(r"保留单位|带单位后缀|原样|原文", target + target_format)
+            or _NUMERIC_KEEP_COMMA_RE.search(target_format)):
+        return {}
+    unit = units.pop()
+    stripped = {}
+    for value in values:
+        text = str(value).strip()
+        number = text.removesuffix(unit).rstrip()
+        if not _STRICT_THOUSANDS_COMMA_RE.fullmatch(number):
+            return {}
+        if number != text:
+            stripped[value] = number.replace(",", "")
+    return stripped
+
+
+def _parse_cn_int(token: str) -> int | None:
+    tok = str(token or "").strip()
+    if not tok:
+        return None
+    if tok.isdigit():
+        return int(tok)
+    if tok == "十":
+        return 10
+    if "十" in tok:
+        parts = tok.split("十")
+        if len(parts) != 2:
+            return None
+        tens = 1 if parts[0] == "" else _CN_NUM_CHAR_MAP.get(parts[0])
+        ones = 0 if parts[1] == "" else _CN_NUM_CHAR_MAP.get(parts[1])
+        if tens is None or ones is None:
+            return None
+        return tens * 10 + ones
+    if len(tok) == 1 and tok in _CN_NUM_CHAR_MAP:
+        return _CN_NUM_CHAR_MAP[tok]
+    return None
+
+
+def _decode_cn_year(token: str) -> int | None:
+    if len(token) != 4:
+        return None
+    digits = []
+    for ch in token:
+        if ch not in _CN_YEAR_DIGIT_MAP:
+            return None
+        digits.append(str(_CN_YEAR_DIGIT_MAP[ch]))
+    yr = int("".join(digits))
+    return yr if 1900 <= yr <= 2099 else None
+
+
+def _extract_years(orig: str) -> list[int]:
+    years: list[int] = []
+    for y in re.findall(r"(?<!\d)((?:19|20)\d{2})(?!\d)", orig):
+        yi = int(y)
+        if yi not in years:
+            years.append(yi)
+    for cy in _CN_YEAR_RE.findall(orig):
+        yi = _decode_cn_year(cy)
+        if yi is not None and yi not in years:
+            years.append(yi)
+    return years
+
+
+def _extract_full_dates(orig: str) -> list[tuple[int, int, int, bool]]:
+    found: list[tuple[int, int, int, bool]] = []
+    for cm in _CN_FULL_DATE_RE.finditer(orig):
+        y = _decode_cn_year(cm.group(1))
+        m = _parse_cn_int(cm.group(2))
+        d = _parse_cn_int(cm.group(3))
+        if y is None or m is None or d is None:
+            continue
+        try:
+            _dt.date(y, m, d)
+            found.append((y, m, d, True))
+        except ValueError:
+            found.append((y, m, d, False))
+    for am in _ARABIC_FULL_DATE_RE.finditer(orig):
+        y, m, d = int(am.group(1)), int(am.group(2)), int(am.group(3))
+        try:
+            _dt.date(y, m, d)
+            found.append((y, m, d, True))
+        except ValueError:
+            found.append((y, m, d, False))
+    for im in re.finditer(r"(?<!\d)((?:19|20)\d{2})[-/](1[0-2]|0?[1-9])[-/](\d{1,2})(?!\d)", orig):
+        y, m, d = int(im.group(1)), int(im.group(2)), int(im.group(3))
+        try:
+            _dt.date(y, m, d)
+            found.append((y, m, d, True))
+        except ValueError:
+            found.append((y, m, d, False))
+    return found
+
+
+def _identifier_column(plan: dict, col: str) -> bool:
+    schema = plan.get("schema")
+    spec = schema.get(col) if isinstance(schema, dict) else None
+    meaning = str(spec.get("task_meaning", "")) if isinstance(spec, dict) else ""
+    return bool(re.search(r"编号|代码|前导零|标识符|\b(?:id|identifier|code|leading zeros?)\b", meaning, re.I))
+
+
+def _validate_normalized_value(original: str, normalized: str, *, identifier: bool = False) -> str | None:
+    """Reject provably drifted ISO dates without touching incomplete/unrelated formats."""
+    orig = str(original).strip()
+    norm = str(normalized).strip()
+    if (identifier or re.fullmatch(r"0\d+", orig)) and orig != norm:
+        return "identifier_changed"
+    if orig and not norm:
+        return "value_erased"
+    if _QUALIFIED_NUMBER.match(orig) and orig != norm and not _QUALIFIED_NUMBER.match(norm):
+        return "numeric_qualifier_lost"
+    m = _ISO_DATE_RE.match(norm)
+    if not m:
+        return None
+    yr, mo, dy = int(m.group(1)), int(m.group(2)), int(m.group(3) or 1)
+    try:
+        _dt.date(yr, mo, dy)
+    except ValueError:
+        return f"invalid_calendar_date:{norm}"
+
+    yrs = _extract_years(orig)
+    if not yrs and not re.search(r"\d{4}", orig):
+        return "date_year_unverified"
+    if len(yrs) == 1 and yrs[0] != yr:
+        return f"date_year_mismatch:{yrs[0]}!={yr}"
+
+    full_dates = _extract_full_dates(orig)
+    if len(full_dates) > 1 and _DATE_RANGE_CONN_RE.search(orig) and not _DATE_RANGE_ENDPOINT_RE.search(orig):
+        return "date_range_ambiguous"
+    if len(full_dates) == 1:
+        sy, sm, sd, src_valid = full_dates[0]
+        if not src_valid:
+            return "invalid_source_calendar_date"
+        if yr != sy:
+            return f"date_year_mismatch:{sy}!={yr}"
+        if mo != sm:
+            return f"date_month_mismatch:{sm:02d}!={mo:02d}"
+        if not m.group(3) or dy != sd:
+            return "date_day_mismatch"
+        return None
+
+    if m.group(3) and not _DATE_DAY_ANCHOR_RE.search(orig):
+        if _CN_YM_ONLY_RE.fullmatch(orig) or re.fullmatch(r"(?:19|20)\d{2}[-/](?:1[0-2]|0?[1-9])", orig):
+            return "date_precision_invented"
+        if re.search(r"[一二][零〇○Oo０一二三四五六七八九]{3}\s*年.*月.*(?:至|到|—|~).*月", orig):
+            return "date_range_ambiguous"
+
+    explicit_months: set[int] = set()
+    for mm in _EN_MONTH_RE.finditer(orig):
+        tok = mm.group(1)
+        low = tok.lower()
+        if low == "may" and not (
+            tok[0].isupper()
+            or re.search(r"(?i)\b(?:of|for|in)\s+may\b|\bmay\s+\d", orig)
+        ):
+            continue
+        explicit_months.add(_EN_MONTH_MAP[low])
+    for cm in _CN_MONTH_RE.finditer(orig):
+        if cm.group(1):
+            explicit_months.add(int(cm.group(1)))
+        elif cm.group(2):
+            explicit_months.add(_CN_KANJI_MONTH_MAP[cm.group(2)])
+    iso_orig = re.match(r"^\s*(?:19|20)\d{2}[-/](1[0-2]|0?[1-9])(?:[-/]\d{1,2})?\s*$", orig)
+    if iso_orig:
+        explicit_months.add(int(iso_orig.group(1)))
+
+    if len(explicit_months) == 1:
+        exp_m = next(iter(explicit_months))
+        if mo != exp_m:
+            return f"date_month_mismatch:{exp_m:02d}!={mo:02d}"
+        if m.group(3) and re.search(r"\b(?:end|final day|last day) of\b|月末|月底", orig, re.I):
+            if dy != calendar.monthrange(yr, mo)[1]:
+                return "date_month_end_mismatch"
+    elif not explicit_months:
+        q_months: set[int] = set()
+        for qm in re.finditer(r"(?i)(?<![a-z])q([1-4])(?!\d)|(first|second|third|fourth)\s+(?:fiscal\s+)?quarter|第\s*([一二三四1-4])\s*季度", orig):
+            tok = (qm.group(1) or qm.group(2) or qm.group(3)).lower()
+            q_months.add(_QUARTER_MONTH_MAP[tok])
+        if len(q_months) == 1:
+            exp_qm = next(iter(q_months))
+            if not exp_qm - 2 <= mo <= exp_qm:
+                return f"date_quarter_month_mismatch:{exp_qm:02d}!={mo:02d}"
+            if re.search(r"\b(?:start|beginning|first day) of\b|季(?:度)?初", orig, re.I):
+                if mo != exp_qm - 2 or dy != 1:
+                    return "date_quarter_start_mismatch"
+            if re.search(r"\b(?:end|last day|final day) of\b|季(?:度)?末", orig, re.I):
+                if mo != exp_qm or (m.group(3) and dy != calendar.monthrange(yr, mo)[1]):
+                    return "date_quarter_end_mismatch"
+    return None
+
+
 def _probe_transform(
-    code: str, distinct: list[str]
+    code: str, distinct: list[str], *, identifier: bool = False
 ) -> tuple[list[tuple[str, str]], list[str], int, list[str]]:
     """拿全量 distinct 在**子进程**里实跑 code, 分类返回 (errored, unchanged, n_changed, timed_out).
 
@@ -1187,10 +1468,14 @@ def _probe_transform(
             _, new_v, kind = item
             if kind == "bad":
                 errored.append((v, "返回类型非法, 需要 str"))
-            elif new_v != v:
-                n_changed += 1
             else:
-                unchanged.append(v)
+                drift = _validate_normalized_value(v, new_v, identifier=identifier) if kind in ("str", "num") else None
+                if drift:
+                    errored.append((v, drift))
+                elif new_v != v:
+                    n_changed += 1
+                else:
+                    unchanged.append(v)
         elif tag == "err":
             errored.append((v, item[1]))
         elif tag == "timeout":
@@ -1231,6 +1516,7 @@ async def _gen_transform_for_col(
     distinct: list[str],
     *,
     max_rounds: int = 5,
+    identifier: bool = False,
     trace: Optional[list[dict]] = None,
 ) -> str | None:
     """多轮对话生成单列 transform: 生成 → 全量 distinct 实跑 → 把失败/未覆盖回传 → 模型修订.
@@ -1305,7 +1591,7 @@ async def _gen_transform_for_col(
         if fn is not None:
             # fn 仅用于上面的可编译校验 (exec 只定义不执行, 安全); 真正逐值实跑由
             # _probe_transform 下放子进程并带超时, 故这里传 code 而非 fn.
-            errored, unchanged, n_changed, timed_out = _probe_transform(code, distinct)
+            errored, unchanged, n_changed, timed_out = _probe_transform(code, distinct, identifier=identifier)
             # 留存"最干净"的版本: 含死循环的版本必须劣于任何不含死循环的版本 (即便它 errored 更少),
             # 因为死循环值在子进程里根本没跑出结果, 该版不可信. 用 (有无超时, errored 数) 元组排序,
             # 低者胜. 若每轮都超时, best_code 留 None → 整列跳过归一 (保留原值), 安全兜底.
@@ -1407,11 +1693,11 @@ async def generate_transforms(
         if not isinstance(target, str) or not target.strip():
             logger.warning("[fanout] gen_transform: skip col={!r} (target_format missing)", col)
             continue
-        distinct = _distinct_nonnull(rows, col)
-        if not distinct:
-            continue  # 整列空, 无需归一
+        distinct = _distinct_nonnull(rows, col, limit=len(rows) + 1)
+        if not distinct or len(_literal_amounts(plan, col, distinct)) == len(distinct):
+            continue
         doc_fmt = spec.get("doc_format", "") if isinstance(spec.get("doc_format"), str) else ""
-        code = await _gen_transform_for_col(col, target, doc_fmt, distinct, trace=trace)
+        code = await _gen_transform_for_col(col, target, doc_fmt, distinct[:300], trace=trace, identifier=_identifier_column(plan, col))
         if code:
             out[col] = code
     return out
@@ -1445,18 +1731,19 @@ def apply_column_normalize(
     transform 契约是逐值纯函数, 映射与逐行调用等价, 且天然去重、更快.
     """
     rules = _sanitize_normalize_rules(plan, schema_cols, transforms)
-    if not rules:
-        return rows, {}
-
+    schema_map = plan.get("schema") if isinstance(plan.get("schema"), dict) else {}
     stats: dict[str, dict] = {col: {"applied": 0, "skipped_null": 0, "failed": 0, "coerced": 0, "errors": [], "samples": []} for col in rules}
     new_rows = [dict(r) for r in rows]
     for col, rule in rules.items():
         st = stats[col]
+        identifier = _identifier_column(plan, col)
         # 全量 distinct 非空原值 (limit 设为行数+1, 等效不截断).
         distinct = _distinct_nonnull(new_rows, col, limit=len(new_rows) + 1)
-        results, fatal = _run_transform_on_distinct(rule["transform_py"], distinct)
+        literal = _literal_amounts(plan, col, distinct)
+        distinct = [value for value in distinct if value not in literal]
+        results, fatal = _run_transform_on_distinct(rule["transform_py"], distinct) if distinct else ([], None)
         # 建 {原值: (kind, new_value, errmsg)}. kind ∈ {str,num,none} 为成功; bad/err 为失败.
-        vmap: dict[str, tuple[str, str, str]] = {}
+        vmap = {value: ("str", number, "") for value, number in literal.items()}
         if fatal is not None:  # 整列编译失败 (sanitize 已校验, 一般到不了这)
             for v in distinct:
                 vmap[v] = ("err", v, fatal)
@@ -1465,7 +1752,13 @@ def apply_column_normalize(
                 tag = item[0]
                 if tag == "ok":
                     _, new_v, kind = item
-                    vmap[v] = ("err", v, "返回类型非法, 需要 str") if kind == "bad" else (kind, new_v, "")
+                    drift = _validate_normalized_value(v, new_v, identifier=identifier) if kind in ("str", "num") else None
+                    if kind == "bad":
+                        vmap[v] = ("err", v, "返回类型非法, 需要 str")
+                    elif drift:
+                        vmap[v] = ("err", v, drift)
+                    else:
+                        vmap[v] = (kind, new_v, "")
                 elif tag == "err":
                     vmap[v] = ("err", v, item[1])
                 elif tag == "timeout":
@@ -1474,7 +1767,7 @@ def apply_column_normalize(
                     vmap[v] = ("err", v, "整列超时后未执行 (同一 transform 含死循环)")
         for r in new_rows:
             v = r.get(col)
-            if v is None or v == "" or v == "NULL":
+            if _skip_normalization(v):
                 st["skipped_null"] += 1
                 continue
             kind, new_v, errmsg = vmap.get(v, ("err", v, "未在 distinct 映射中 (内部错误)"))
@@ -1505,6 +1798,45 @@ def apply_column_normalize(
                 pair = f"{v!r} -> {r[col]!r}"
                 if pair not in samples:
                     samples.append(pair)
+
+    for col in schema_cols:
+        if col == "record_id" or col in rules or _identifier_column(plan, col):
+            continue
+        spec = schema_map.get(col)
+        if not isinstance(spec, dict):
+            continue
+        doc_m = str(spec.get("doc_meaning") or "")
+        task_m = str(spec.get("task_meaning") or "")
+        if _NUMERIC_KEEP_COMMA_RE.search(task_m):
+            continue
+        explicit_strip = bool(_THOUSANDS_DOC_HINT_RE.search(doc_m) and _THOUSANDS_STRIP_TASK_RE.search(task_m))
+        numeric_col = bool(_NUMERIC_TASK_RE.search(task_m))
+        if not (explicit_strip or numeric_col):
+            continue
+        non_null = _distinct_nonnull(new_rows, col, limit=len(new_rows) + 1)
+        literal = _literal_amounts(plan, col, non_null)
+        if not literal and not any("," in str(value) for value in non_null):
+            continue
+        if not all(_STRICT_THOUSANDS_COMMA_RE.fullmatch(literal.get(value, str(value).strip())) for value in non_null):
+            continue
+        st = {"applied": 0, "skipped_null": 0, "failed": 0, "coerced": 0, "errors": [], "samples": []}
+        for r in new_rows:
+            v = r.get(col)
+            if _skip_normalization(v):
+                st["skipped_null"] += 1
+                continue
+            raw_v = str(v)
+            stripped_v = literal.get(raw_v, raw_v.strip().replace(",", ""))
+            r[col] = stripped_v
+            st["applied"] += 1
+            if stripped_v != raw_v and len(st["samples"]) < 20:
+                pair = f"{raw_v!r} -> {stripped_v!r}"
+                if pair not in st["samples"]:
+                    st["samples"].append(pair)
+        stats[col] = st
+
+    if not stats:
+        return rows, {}
     return new_rows, stats
 
 

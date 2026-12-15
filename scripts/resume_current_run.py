@@ -1,13 +1,13 @@
 """Resume verified public60 outputs in the same directory, with live console logs."""
 import argparse
 import copy
+import csv
 import fcntl
 import json
 import os
 import shutil
 import subprocess
 import sys
-import time
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -16,9 +16,10 @@ from dotenv import dotenv_values
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'champion/src/data_agent_baseline'))
-from tools_v2.artifact_cache import atomic_json, digest_json, file_digest
+from tools_v2.artifact_cache import atomic_json, digest_json
 from tools_v2.quality_config import resolve_quality_settings
-from tools_v2.run_state import run_identity, valid_csv
+from tools_v2.run_state import read_verified_prediction, run_identity
+from refine_predictions import final_policy
 from tools_v2.runtime_config import MANAGED_CONFIG_KEYS, build_config_preview, resolve_run_timeout, resolve_runtime_env
 
 
@@ -54,7 +55,8 @@ def import_equivalent_trial(trial, run, identity, fingerprint, reused, history):
     if old['endpoint_sha256'] != identity['endpoint_sha256'] or old['asr_weights'] != identity['asr_weights']:
         raise ValueError('Pilot endpoint/ASR differs')
     for key in ('MODEL_API_PROFILE', 'MODEL_THINKING_FORMAT', 'MODEL_SOLVER_THINKING', 'ASR_BACKEND',
-                'KDD_QUALITY_FEATURES', 'KDD_REPAIR_LIMIT', 'KDD_QUALITY_POLICY_VERSION'):
+                'KDD_QUALITY_FEATURES', 'KDD_REPAIR_LIMIT', 'KDD_QUALITY_POLICY_VERSION',
+                'KDD_SOLVER_PROMPT', 'KDD_JOIN_DIAGNOSTICS'):
         if old['configuration'].get(key) != identity['configuration'].get(key):
             raise ValueError('Pilot inference or quality settings differ')
     for task in manifest['tasks']:
@@ -66,13 +68,14 @@ def import_equivalent_trial(trial, run, identity, fingerprint, reused, history):
         if resolved(old['configuration']) != resolved(identity['configuration']) or old['inputs'][task] != identity['inputs'][task]:
             raise ValueError('Pilot resolved model or task input differs')
         path = trial / 'predictions' / task / 'prediction.csv'
-        receipt = json.loads((path.parent / 'completion.json').read_text())
-        if (receipt.get('success') is not True or receipt.get('run_identity') != manifest['identity_sha256']
-                or not valid_csv(path) or file_digest(path) != receipt.get('prediction_sha256')):
-            raise ValueError('Pilot has no valid successful prediction')
+        verified = read_verified_prediction(path.parent, manifest['identity_sha256'],
+                                            require_validation=bool(old['configuration']['KDD_QUALITY_FEATURES']))
+        receipt = json.loads(verified.files['completion.json'])
         target = run / 'predictions' / task
         target.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, target / 'prediction.csv')
+        for filename, data in verified.files.items():
+            if filename != 'completion.json':
+                (target / filename).write_bytes(data)
         original = copy.deepcopy(receipt)
         receipt.update(run_identity=fingerprint, imported_model_trial={
             'run_dir': str(trial), 'original_receipt': original,
@@ -101,7 +104,8 @@ def main():
         os.environ[key] = resolved[key]
     if args.dry_run:
         preview = build_config_preview(resolved, root=ROOT)
-        print(json.dumps({'dry_run': True, 'run_dir': str(args.run), **preview}, ensure_ascii=False, indent=2))
+        print(json.dumps({'dry_run': True, 'run_dir': str(args.run), 'score_basis': 'refine_single',
+                          **preview}, ensure_ascii=False, indent=2))
         return 0
     run = args.run.resolve()
     if run.parent != ROOT / 'runs' or not (run / 'run_manifest.json').is_file():
@@ -143,20 +147,26 @@ def main():
             if not args.allow_task_parallel_change or expected != identity:
                 raise SystemExit('Only an explicitly authorized MAX_PARALLEL change may be migrated; source/input/model/other settings must match')
     tasks = json.loads((ROOT / 'data/public_reference_tasks.json').read_text())['task_ids']
+    if sorted(manifest['tasks']) != sorted(tasks):
+        raise SystemExit('原地续跑只支持完整公开题单，子集请使用 run_tasks.sh --resume')
+    policy = final_policy(ROOT)
+    if manifest.get('final_policy', policy) != policy:
+        raise SystemExit('Refine 规则已变化，请在新目录运行')
     reused = []
     for task in tasks:
         prediction = run / 'predictions' / task / 'prediction.csv'
         try:
-            receipt = json.loads((prediction.parent / 'completion.json').read_text())
-            if (receipt.get('success') is True and receipt.get('run_identity') == old_fingerprint
-                    and valid_csv(prediction) and receipt['prediction_sha256'] == file_digest(prediction)):
-                reused.append(task)
-        except (OSError, ValueError, KeyError, TypeError):
+            read_verified_prediction(prediction.parent, old_fingerprint,
+                                     require_validation=bool(identity['configuration']['KDD_QUALITY_FEATURES']))
+            reused.append(task)
+        except (OSError, ValueError, csv.Error):
             pass
     pending = [task for task in tasks if task not in reused]
     stamp = datetime.now(ZoneInfo('Asia/Shanghai')).strftime('%Y%m%d_%H%M%S')
     history = run / 'sessions' / f'{stamp}_{os.getpid()}'
     history.mkdir(parents=True)
+    if (run / 'final').is_dir():
+        (run / 'final').rename(history / 'final')
     for name in ('run_manifest.json', 'resume.json', 'supervisor-state.json', 'progress.json', 'exit-code.txt', 'current_session.json',
                  'evaluation.json', 'evaluation.log', 'output-check.json', 'output-check.log', 'protocol.json'):
         path = run / name
@@ -230,7 +240,7 @@ def main():
                       TEMP_DIR=str(run / 'temp'), INPUT_DIR=str(ROOT / 'data/input60'),
                       KDD_RUN_IDENTITY=fingerprint, PYTHONUNBUFFERED='1')
     status_path = ROOT / 'docs/deployment-status.json'
-    deployment = json.loads(status_path.read_text())
+    deployment = json.loads(status_path.read_text()) if status_path.is_file() else {}
     deployment.update(active_full_run=str(run.relative_to(ROOT)), full60_run='RUNNING',
                       full60_progress=str((run / 'progress.json').relative_to(ROOT)),
                       full60_supervisor=str((run / 'supervisor-state.json').relative_to(ROOT)),
@@ -240,12 +250,12 @@ def main():
     result_code = 0
     if pending:
         run_timeout = resolve_run_timeout(os.environ.get('KDD_RUN_TIMEOUT'), default='24h')
-        child = subprocess.Popen([
-            'timeout', run_timeout, sys.executable,
-            'src/data_agent_baseline/zz_agent_v2.py', '--only-tasks', ','.join(pending),
-            '--max-parallel', os.environ.get('MAX_PARALLEL', '6'),
-        ], cwd=ROOT / 'champion', env=os.environ.copy(), stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, bufsize=0)
+        with (run / 'console.log').open('ab') as console:
+            child = subprocess.Popen([
+                'timeout', run_timeout, sys.executable,
+                'src/data_agent_baseline/zz_agent_v2.py', '--only-tasks', ','.join(pending),
+                '--max-parallel', os.environ.get('MAX_PARALLEL', '6'),
+            ], cwd=ROOT / 'champion', stdout=console, stderr=subprocess.STDOUT)
         session.update(status='RUNNING', agent_timeout_pid=child.pid)
         atomic_json(run / 'current_session.json', session)
     with (run / 'supervisor.log').open('a') as log:
@@ -253,16 +263,14 @@ def main():
                                    cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log,
                                    stderr=log, start_new_session=True)
     (run / 'supervisor.pid').write_text(str(watcher.pid) + '\n')
+    dashboard = [sys.executable, str(ROOT / 'scripts/live_progress.py'), str(run)]
     if pending:
-        with (run / 'console.log').open('ab', buffering=0) as console:
-            while True:
-                data = os.read(child.stdout.fileno(), 65536)
-                if not data:
-                    break
-                console.write(data)
-                sys.stdout.buffer.write(data)
-                sys.stdout.buffer.flush()
-        result_code = child.wait()
+        observer = subprocess.Popen([*dashboard, '--watch'])
+        try:
+            result_code = child.wait()
+        finally:
+            observer.terminate()
+            observer.wait()
     check = subprocess.run([sys.executable, str(ROOT / 'scripts/check_run_outputs.py')],
                            cwd=ROOT, env=os.environ.copy())
     if result_code == 0 and check.returncode:
@@ -270,7 +278,9 @@ def main():
     session.update(status='FINISHED', finished_at=now(), exit_code=result_code)
     atomic_json(run / 'current_session.json', session)
     (run / 'exit-code.txt').write_text(str(result_code) + '\n')
-    return result_code
+    supervisor_code = watcher.wait()
+    subprocess.run(dashboard)
+    return result_code or supervisor_code
 
 
 if __name__ == '__main__':

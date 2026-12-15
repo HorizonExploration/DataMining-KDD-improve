@@ -1,5 +1,98 @@
 # 架构与工程决策记录（DECISIONS）
 
+## D-031 单源 Refine 成为默认提交（2026-12-15）
+
+固定单次运行的日期、源表校验、投影顺序。看板和最终发布复用同一变换与双评分函数，不让评分参与选答。只发布通过来源及哈希检查的结果，部分运行标明仅诊断。原始诊断与单项消融独立保存；排查求解回归用 `compare_runs.py --raw`，不重新标记历史成绩。若规则不兼容，冻结新版本另开目录，不覆盖既有 `final/`。
+
+## D-030 P14-08R 共享中文日期保真、P15 预处理兜底与联合全量验收（2026-12-15）
+
+- **背景**：按 P15 专项要求先完成 P14-08R（解决完整中文日期因仅校验阿拉伯四位年而全部被误拦的共享阻塞），再实施 P15-01～05 离线核查与最小高收益改进，随后跳过 P14-09/P15-06 直接完成一次公开 60 题联合候选全量实验。
+- **决策**：
+  1. **P14-08R 唯一日历解码校验（`doc_tools/fanout_struct.py`）**：在 `_validate_normalized_value` 新增 `_CN_YEAR_DIGIT_MAP`、`_parse_cn_int`、`_extract_years`、`_extract_full_dates`，按唯一合法公历年月日核对完整中文/阿拉伯日期，拦截非法闰日、年份篡改、纯年月编造确定日及无明确截点的中文区间，R1–R5 五轮留存样例实测 `805/805` 正例全部通过、`88/88` 错转全部拒绝。
+  2. **P15-02 严格 schema 数值列去千分位兜底（`doc_tools/fanout_struct.py`）**：在 `apply_column_normalize` 末尾对 schema 明确声明数值语义（且非编号、非显式保留千分位、非含 `'不带单位字符串'` 误伤、整列 100% 匹配严格千分位数字形态）的未归一化列剥除千分位逗号；R5 67 个残余千分位列安全清洗 60 列、保守保留 7 个混单位/文本列。
+  3. **P15-01 校正文档选择诊断（`scripts/diagnose_doc_extraction.py`）**：保留只读属性，将 `loguru_run.log` 最终多数投票 `relevant/skipped` 与落库 SQLite、`solver.py` 引用绑定至全部状态的 `evidence`，杜绝 `doc_relevance_allmsg.json` 首轮否票覆盖已抽取落库表（R1–R5 `mis_skipped` 从 36 降至 `0`）。
+  4. **P15-03 / P15-04 止损边界**：实证核查视频 `RECOMPUTE`（`task_102`、`task_300`）及 `data/input60` CSV/JSON/SQLite 加载均无新增结构性缺陷证据，不改视频管线与 `datasource_runtime.py`。
+  5. **跳过在线配对后的归因边界**：`runs/p15_full_1215_0016_72895`（60/60，退出 0）取得 `raw 75.7608 / 35`、`single 85.3610 / 46`。因联合切换 `p14` 提示与预处理改动且跳过 `P14-09`/`P15-06`，不得把本轮差异归因至单一模块；另观察到 `'NaN' -> value_erased` 阻断同列有效值及 `task_208` 单位后缀仍待后续聚焦解决。
+- **回滚方法**：
+  - `fanout_struct.py`、`diagnose_doc_extraction.py` 均支持按单文件无损回退；因 `artifact_cache.document_identity` 已纳入 `fanout_struct.py` 哈希，跨版本缓存天然隔离。
+  - 提示可通过 `KDD_SOLVER_PROMPT=champion` 或 `p13` 零代码切换，冻结 Refine 与历史运行均未修改。
+
+## D-029 分开验证预处理与求解策略（2026-12-14）
+
+[P15 审计](../../intro-plan/optimize-plan/P15-预处理保真与提分验证.md)不依赖 P14 的在线得分。中文日期误拦影响全部候选，作为 P14-08R 统一修复后重新冻结。其余 P15 变动隔离，固定输入和只读查询确认收益后再选单个候选。原始和派生、课程和官方分别验收。缺值不推定为漏抽，未证实收益时可直接结束专项。
+
+## D-028 P14-R 只校验可证事实（2026-12-14）
+
+日期与编号的转换同时经过试运行和实际写表检查。JOIN 展开只用匹配键频次，聚合或截断时隐藏连接行数。诊断可用 `KDD_JOIN_DIAGNOSTICS=0` 关闭。Solver 输入仅记录摘要，缺失或差异时放弃单因素归因。Refine 与评分器继续冻结。切换提示不能回滚共享标准化改动，需单独还原 `fanout_struct.py` 并重新冻结。
+
+## D-027 P14-02～P14-08 最小候选提示、上游文档漂移防护与关系查询规划边界（2026-12-14）
+
+- **背景**：P14-00/01 完成三轴隔离后，继续按 P14 规划验证最小提示候选、文档标准化原值漂移、只读文档诊断、作用域明确的中性 JOIN 统计以及最终输出边界与离线归因。
+- **决策**：
+  1. **最小候选提示词 `p14`（P14-02 / P14-06）**：保持 `champion`（9849 字符）与 `p13`（9832 字符）冻结不变，仅允许通过独立环境变量 `KDD_SOLVER_PROMPT=p14`（9963 字符，较 `champion` +114、较 `p13` +131）开启最小关系查询规划候选；`scaffold_tool.py` 保持不改，继续保持单任务循环与静态工具定义。
+  2. **上游文档原值保真与千分位兜底（P14-03）**：根因定位显示 R5 `task_389` 的偏移发生在 `fanout_struct.py` Phase 5.5 Normalizer 生成的分支顺序错位（将 `calendar year` 正则置于具体 `month-end` 之前）。在 `_probe_transform` 与 `apply_column_normalize` 引入 `_validate_normalized_value`，拒绝明显月份/季度/超界/前导零篡改并保留原值，存在漂移或 `failed>0` 时阻断写入 `DocumentCache`，并更新 `NORMALIZER_SYSTEM` 与严格 schema 数值千分位兜底。
+  3. **只读章节与溯源诊断（P14-04）**：在 `scripts/diagnose_doc_extraction.py` 保留只读口径（禁止自动补抽），区分真实遗漏与自然稀疏可选空章节（`naturally_empty_or_sparse`），并新增 `_check_provenance_alignment` 对 1-based 原文行号进行键一致校验，标记合法多行（`legal_multi_row`）与 `truncated_tail`。
+  4. **作用域明确的中性 JOIN 诊断（P14-05）**：在 `tools_v2/explore_tool.py` 保持 `KDD_JOIN_DIAGNOSTICS=0` 时零额外 DuckDB 查询且 `tools` JSON Schema 静态不变；开启时明确标注 `scope`（`full_query` vs `base_tables_unfiltered`，带过滤/聚合/DISTINCT 时不输出误导性无过滤并表行数）、统一 `primary_table="unspecified"`、给出显式 `cardinality` 与 `key_containment` 及耗时长度统计。
+  5. **输出边界与多标签离线错误分类（P14-07）**：保持 Refine 全部脚本完全冻结不变；在 `scripts/compare_runs.py` 接受 `p14` 并新增 `classify_prediction_errors`，在不改变评分器的前提下按多种可共存错误类型及评分器冲突归因。
+- **回滚方法**：
+  - 提示策略：设置 `KDD_SOLVER_PROMPT=champion` 或 `p13`（默认即 `champion`），即可完全回退 `p14` 提示，或仅回滚 `solver_agent.py` / `quality_config.py` / `zz_agent_v2.py` 中的 `p14` 分支。
+  - JOIN 诊断：设置 `KDD_JOIN_DIAGNOSTICS=0`（默认即 `0`）即零开销关闭，或单独回滚 `tools_v2/explore_tool.py`。
+  - 文档标准化与诊断：可单独按文件回滚 `champion/src/data_agent_baseline/doc_tools/fanout_struct.py`、`scripts/diagnose_doc_extraction.py`、`scripts/compare_runs.py`；由于带漂移拒绝机制，未通过校验的旧缓存在后续隔离空缓存运行中自然不复用。
+
+## D-026 P14 独立验证运行保护、提示和关联证据（2026-12-14）
+
+- R5 原始分低于 78.9027，探索收束未触发。此前提供进度控制器还会选用不同提示，关联诊断也无独立开关，无法从整组得分分辨贡献。
+- 保留同一个 Solver 和提交出口。`--lite` 控制运行保护及资源预设，`KDD_SOLVER_PROMPT` 选择 `champion` 或 `p13`，`KDD_JOIN_DIAGNOSTICS` 决定是否执行附加统计。默认 `champion/0` 作为静态参照，保留其已知行序、视图和空值描述问题供对照。`p13/1` 对应 D-025 的策略组合。离线精修另行回放。
+- 切换策略使用新目录。版本 `p14-v1` 与旧凭据隔离。比较时显式核对资源、上游数据和策略差异，只有单因素配对才讨论该因素。保留 P13 审计与旧实验，P14 取代原定 P13 在线阶段。
+
+## D-025 P13 减法式修正：回退 Lite 冗余提示重写，保留工程收敛与上游诊断护栏（2026-12-14）
+
+- **依据**：按本轮补充要求对 `CHAMP`（`78.9027`, `40/60`, 11 列错）、`R4`（`78.2777`, `39/60`, 9 列错）与 `R5`（`77.0307`, `33/60`, 15 列错）进行全量及 9 题逐题取证审计（详见 [P13_LITE_VS_CHAMPION_AUDIT.md](P13_LITE_VS_CHAMPION_AUDIT.md)）。核查发现 R5 15 道列数错误中有 11 题严格多于 `CHAMP`（12 题多于 `R4`），如 `task_44(1→4)`、`task_168(1→2)`、`task_362(1→4)`；而 R4 使用原 Champion `_SYSTEM_INSTRUCTION_STATIC` 时反而未出现此类膨胀。
+- **决策**：遵循最小必要干预与减法原则，严格区分“在线求解提示”、“工程收敛护栏”与“离线 Refine”：
+  1. **回退无明确在线收益的提示与脚手架重写**：`agents_v2/solver_agent.py` 撤销 `_LITE_PROMPT_REPLACEMENTS` 对原 Champion“列选择 + 解题前口径决策”的整段重写，恢复原 Champion 3 类分型与“默认只输出目标列”约束，仅保留 5 处 1 行事实/矛盾修正（DuckDB 视图对齐、`order_sensitive` 行序、`edit_solver` 行快照、`ORDER BY NULLS LAST`、删除重复自检，`lite_chars=9,832 < b0_chars=9,849`）；`tools_v2/scaffold_tool.py` 恢复原 Champion 简洁注释；`zz_agent_v2.py` 删除 `video_rules` 第 5 条；`agents_v2/video_result_agent.py` 恢复原 `STEP1`/`STEP3` 简洁表述。
+  2. **保留经过验证的代码级护栏与上游诊断**：保留 `model_http.py`/`general_tools.py` 传输与 ECNU 兼容、`solver_progress.py` 静态工具单点收敛控制、`run_solver_tool.py`/`commit_task_prediction` 执行哈希绑定、只读 `explore_tool.diagnose_join_coverage`、`video_result_agent.run_video_result_async` 确定性 `unit_consistent=False / step2 失败 -> RECOMPUTE` 降级、只读 `scripts/diagnose_doc_extraction.py` 及独立离线 `scripts/refine_predictions.py`。
+- **回滚与限制**：本轮纯离线完成，仅减法精简已验证可消除诱导冗余列的提示来源，原始在线分变化必须留待单独授权的在线实验验证，绝不将离线 Refine 提分计入 Lite 原始分。
+
+## D-024 P13 Lite 与 Refine 离线优化、正向投影保护与范围/关联诊断（2026-12-14）
+
+- **依据**：按 [P13 执行方案](../../intro-plan/optimize-plan/Baseline优化修改总方案.md) 与 R5（`baseline_lite_1214_1635_832116`）失分根因（18 题官方未通过中 9 题列数不符、4 题行数不符、5 题关系不符），开展 `P13-01` 至 `P13-06` 离线开发与五轮同源回放验证。
+- **决策**：
+  1. **P13-01 原位精修 Lite 提示词与脚手架**：仅在 `agents_v2/solver_agent.py` 的 `_LITE_PROMPT_REPLACEMENTS` 与 `tools_v2/scaffold_tool.py` 的 `_render_scaffold` 明确“一行代表什么、最终业务列与中间连接/排序列分离、标量计数单行单列输出”，保持 `_SYSTEM_INSTRUCTION_STATIC` 与 B0 字节完全一致、静态 `tools` 定义与请求数零增加。
+  2. **P13-02 集中保护与正向辅助列证据**：在 `scripts/output_contract.py` 剥离纯排序从句后识别输出 ID 语义，新增 `analyze_projection_helpers`（仅凭 `only` 显式目标、`record_id`、排序辅助列、多行唯一常量过滤上下文、及带同简称实体/复合主键碰撞护栏的冗余安全别名等正向证据投影，绝不凭列名/位置/数值唯一性直接删列），由 `scripts/refine_predictions.py` 统一调用；无明确辅助证据的多列宽表与歧义列（如 `task_208`、`task_257`）原样保留并记 `unknown_notes`。
+  3. **P13-03 DuckDB 只读关联覆盖诊断**：在 `tools_v2/explore_tool.py` 新增 `diagnose_join_coverage` 接入 `_run_explore`（不改变 `explore_data` 签名或 docstring），对可直接解析的双表等值连接按真实键集合报告未匹配键、NULL 键、重复键展开与未知主表标注；绝不自动改写 SQL 或强制 `LEFT JOIN` / `DISTINCT`。
+  4. **P13-04 只读文档锚点与编号差异分类**：在 `scripts/diagnose_doc_extraction.py` 扩展 `记录单元/档案条目/战略单元` 锚点匹配，新增同数字异长/单编辑距变体（`22957` vs `2957`）识别为 `unknown / id_numbering_mismatch_or_variant`，并只读记录 `cache_source.json` 冷/热来源；修正 R4 `task_257` 误报漏抽，禁止任何自动补抽。
+  5. **P13-05 视频角色分工与单位不一致确定性降级**：在 `video_result_agent.py`（`STEP1`/`STEP3`）与 `zz_agent_v2.py`（`video_rules` 第 5 条）明确区分筛选规则/局部示例/完整答案/范围未知，并在 `run_video_result_async` 对未可靠换算的 `unit_consistent=False` 与 `step2` 异常强制降级 `RECOMPUTE`，严禁仅由示例直写或覆盖已执行 SQL 候选。
+- **回滚条件**：每项改动均局限在单一职责模块（在线提示、`output_contract`/`refine_predictions`、只读 `diagnose_join_coverage`、只读 `diagnose_doc_extraction`、`video_result_agent`），各自独立可撤销；保持 `--b0` 与 `--refine` 严格正交。
+
+## D-023 P13 移除旧在线 B5（2026-12-14）
+
+R4 唯一修正将满分候选改错。R5 Lite 正常交付 60 题，尚无同条件证据支持继续维护六开关。撤销 D-022 中保留旧启动路径的决定。历史记录仅供追溯，旧预测仍可离线回放。
+
+仅保留 Lite 和 B0。旧开关与非零修正额度报错。离线列语义迁至 `scripts/output_contract.py`，单独纳入派生指纹。沿用同一任务循环，Lite 绑定本次脚本与结果哈希。后续只接收可独立撤销、可解释且有反例保护的改动。
+
+## D-022 P12 架构减法、`lite` 静态工具收敛与离线全链验收（2026-12-14）
+
+- **依据**：按 [Baseline优化修改总方案](../../intro-plan/optimize-plan/Baseline优化修改总方案.md) 与 Codex 独立补充审查意见完成 L1–L6 离线开发与验收。
+- **决策**：
+  1. **L1 主控精简与旧逻辑隔离**：在 `quality_config.py`（策略版本 `p12-v1`）与 `run_tasks.sh --lite` 新增与旧特性及非零 `KDD_REPAIR_LIMIT` 互斥的 `lite` 模式；将旧 B5 契约、字段、文档、视频范围与修正逻辑完整抽入惰性加载的 `tools_v2/legacy_b5_policy.py`；`lite` 提交仅走 `run_state.validate_prediction_structural`（标记 `structural_pass`/`structural_fail`，允许 0 行与 0 计数），经独立子进程验证未加载重型验证/修正模块且重型调用为 0；清理 10 个零调用死文件（生产代码净减 4,371 行，`process_one_task` 从 879 行缩至 701 行），同时保留 B0 与旧 `--b5` 完整兼容。
+  2. **L2 静态工具定义 + 单一执行前收束闸门**：移除 `Tool(..., prepare=...)` 动态隐藏路径，通过 `httpx.MockTransport` 验证正常、收束、恢复三阶段发送给模型的序列化 `tools` 列表、顺序与 JSON Schema 指纹完全一致（不保证线上缓存命中率不下降，实际命中留待 L7 实测）；`tools_v2/solver_progress.py` 按 R1–R4 轨迹校准预留额度（`min(14, max(4, round(cap*0.2)))`），仅在 `explore_data` 执行前通过 `acquire_explore_slot()` 原子判定/扣减，`after_model_request` 仅计模型轮与批量工具数、`before_model_request` 在全部工具执行完毕后结算无进展轮次并实施有界早停，缺表/缺列报错在余量充足时原子授予 1 次定向恢复。
+  3. **L3 提示词原位冲突修正与无损提交**：保留 `_SYSTEM_INSTRUCTION_STATIC` 供 B0/旧 B5 字节级复现；通过 `build_solver_system_instruction(..., lite_mode=True)` 原位替换冲突（删除“最终评分忽略列名和行顺序”“排序时务必要排除掉null值”“每次编辑前必须先 read_solver”及重复自检，9,862 → 9,426 字符），并在 `run_solver` 对仅输出 `record_id` 且题面未要求时给非阻塞提醒（不按列名拒收、不改原值）。
+  4. **L4 独立后处理护栏与 L5 只读文档诊断**：`scripts/refine_predictions.py`（`p12`）将原文日期保护前置、区分合法纯数字简称与表头错位、收紧业务 `mode` 匹配并显式区分通用规则与金融领域规则，R1–R4 五组回放均 `0` 退化；新增只读 `scripts/diagnose_doc_extraction.py` 对齐源记录、分段、DB 与 provenance（缺 provenance 严格记为 `insufficient_provenance`）。
+- **状态**：已完成 L1–L6 全部离线验收，停在 L7 前等待在线授权。
+
+## D-021 P12 优先精简 B5，复用团队基线（2026-12-14）
+
+R4 唯一语义修正导致退化，另有无执行耗尽。采用[单一求解路径](../../intro-plan/optimize-plan/Baseline优化修改总方案.md)，旧 B5 保持可复现，轻量候选不调用重型语义复算和修正。保留执行反馈与独立离线精修。队友结果用于历史参照，不追加 B0 或多路投票。若新路径破坏现有行为，回退对应提取并保留反例。此项为设计决策，替代历史记录里的下一轮建议。
+
+## D-020：P11 夜间两轮零请求离线迭代与安全停在线决策（2026-12-14）
+- **日期**：2026-12-14
+- **依据**　第四轮 B5 全量 `runs/baseline_1214_0341_626725` 退出码为 `1`（`59/60`，缺 `task_129`）。按当时的 P11 指令停止新增在线调用，转入两轮零请求离线验证。
+- **决策**：
+  1. **Iter 1（`scripts/refine_predictions.py`）**：在 `security_map()` 中跳过表头错位且超半数为纯数字代码的 `short` 列并过滤单行纯数字代码，修复如 `公募基金行业投资.csv` 污染 `ChiNameAbbr -> SecuAbbr` 映射导致的唯一简称冲突丢弃；同时将 `evidence_with_audit` 扩展至无显式 `中文简称`/`代码`/`基金公司`/`基金经理`/`全称` 请求的中文基金表，并在 `projection_with_audit` 中为 `哪种.+均值最[大小]` 补充 `.*mode` 匹配。
+  2. **Iter 2（`scripts/refine_predictions.py`）**：新增 `_parse_cn_numeral_date`（`datetime.date` 严格校验）至 `dates_with_audit()`，仅对日期列先将合法中文大写公历日期转为 ISO `YYYY-MM-DD`，再执行原有午夜时间戳归一化。
+  3. 保持 `REFINEMENT_POLICY_VERSION = 'p10.1'`、`champion/`、`DataSpace/` 与冻结实验结果完全不变；全部修改以 `R1～R4` 四轮全量（240 题次）同源离线回放验证 `0 退化` 后保留，快照与完整日志存 `runs/baseline_1214_0341_626725/night_review/`。
+- **回滚条件**：已完整保存 `night_review/snapshots/iter{1,2}/` 改前副本及 SHA256，可按轮次无损恢复至夜间初始态。
+
 ## D-019 P10.1 路由、保真与回放核验（2026-12-14）
 
 - 根据华东师大开发者平台《模型介绍》所列 Qwen4-35B-A3B 和历史响应，为 `ecnu-plus` 增加精确返回名 `qwen4-35b-a3b`。保留 `qwen4` 和 `ecnu-max` 的 `deepseek-flash`，禁止前缀匹配。预检两步同名，监控逐请求核对。
@@ -53,7 +146,7 @@
 ## D-013：负责人确认 ECNU 模型别名并解除阶段预算紧上限（2026-12-13）
 - **日期**：2026-12-13
 - **依据**：`D6-R1` 实测（`model-check-20261213_003916_493585_c3070e.json`）两路工具往返均获 `capability_status=PASS` 且步骤路由一致（`ecnu-plus -> qwen4`、`ecnu-max -> deepseek-flash`）。项目负责人已明确“认可并授权 不设明显预算上限 继续实验”。
-- **决策**：在 [scripts/check_model.py](scripts/check_model.py) 的 `DEFAULT_CONFIRMED_MODEL_ALIASES` 中正式登记 `ecnu-plus: ('qwen4',)` 与 `ecnu-max: ('deepseek-flash',)`（未登记的其余模型名、前缀变体或前后步不一致仍严格 `BLOCKED`）。在线实验启用 `KDD_MAX_STAGE_REQUESTS=0` 与 `KDD_TASK_WALL_SECONDS=""`（保留 `KDD_SOLVER_REQUEST_LIMIT=80` 防单题死循环与外层 `KDD_RUN_TIMEOUT` 安全超时），并继续逐阶段按 `D7 -> 验收 -> D8 -> 验收 -> D9` 顺序推进及记录真实请求/Token 消耗。
+- **决策**　在 [scripts/check_model.py](../../scripts/check_model.py) 的 `DEFAULT_CONFIRMED_MODEL_ALIASES` 中正式登记 `ecnu-plus: ('qwen4',)` 与 `ecnu-max: ('deepseek-flash',)`（未登记的其余模型名、前缀变体或前后步不一致仍严格 `BLOCKED`）。当时在线实验启用 `KDD_MAX_STAGE_REQUESTS=0` 与 `KDD_TASK_WALL_SECONDS=""`（保留 `KDD_SOLVER_REQUEST_LIMIT=80` 防单题死循环与外层 `KDD_RUN_TIMEOUT` 安全超时），并继续逐阶段按 `D7 -> 验收 -> D8 -> 验收 -> D9` 顺序推进及记录真实请求/Token 消耗。
 
 ## D-001：统一采用 `KDD_QUALITY_FEATURES` 控制新能力且默认全关
 - **日期**：2026-12-12

@@ -23,15 +23,17 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
-from loguru import logger
+from tools_v2.artifact_cache import file_digest
 
 from agents_v2 import tb_fold
 
@@ -42,10 +44,6 @@ from agents_v2 import tb_fold
 DEFAULT_TIMEOUT = 120
 DEFAULT_HEAD = 5
 MAX_OUTPUT_CHARS = 100_000  # 与旧 LocalBackend.execute 的截断阈值保持一致
-
-# scaffold 生成的 solver.py 在 result 仍为 None 时打印的稳定标记
-# (见 tools_v2/scaffold_tool.py 末尾段). 用它判定"跑通但没产出".
-_RESULT_NONE_MARKER = "查询尚未实现 (result is None)"
 
 # solver.py 首次执行打印的 schema 行, 历史上有两种格式:
 #   `df_xxx (csv, 12cols) [别名 df_xxx]: 列A:VARCHAR, 列B:BIGINT, ...`  (当前 scaffold)
@@ -124,7 +122,20 @@ def _post_process_output(text: str) -> str:
 _NULL_CONVENTIONS = frozenset({"", "null", "NULL", "None", "none", "NaN", "nan"})
 
 
-def _inspect_prediction(pred_path: Path, head: int) -> str:
+def _question_requests_record_id(task_dir: Path | None) -> bool:
+    if task_dir is None:
+        return False
+    tj = Path(task_dir) / 'task.json'
+    if not tj.is_file():
+        return False
+    try:
+        q = str(json.loads(tj.read_text(encoding='utf-8')).get('question', ''))
+    except (OSError, ValueError):
+        return False
+    return bool(re.search(r'(?i)\brecord[\s_]?id\b|\bentity[\s_]?id\b|\bidentifier\b|记录号|记录编号|记录id|内部编号', q))
+
+
+def _inspect_prediction(pred_path: Path, head: int, *, task_dir: Path | None = None) -> str:
     """回读 prediction.csv, 保留原文文本表示并独立诊断空值与可解析数值.
 
     不改变 prediction.csv 字节; 保留前导零(如 00123) 与合法文本 'NA' 原貌.
@@ -145,6 +156,12 @@ def _inspect_prediction(pred_path: Path, head: int) -> str:
         f"  columns ({n_cols}): {', '.join(map(str, df.columns))}",
         "  各列非空数(按空值约定) / 总行数 (附文本NA与可解析数值统计):",
     ]
+    if n_cols == 1 and str(df.columns[0]).strip().lower() in {'record_id', '_record_id'}:
+        if not _question_requests_record_id(task_dir):
+            lines.append(
+                "  [run_solver] 提示: 当前仅输出内部列 'record_id'，请核对题目要求是否需要业务名称/指标列或汇总计数；"
+                "若题目确实要求该 ID 则保留。"
+            )
     for col in df.columns:
         series = df[col].astype(str)
         stripped = series.str.strip()
@@ -175,6 +192,7 @@ def _run_solver(
     inspect: bool = True,
     head: int = DEFAULT_HEAD,
     timeout: int = DEFAULT_TIMEOUT,
+    progress: Any = None,
 ) -> str:
     task_dir = Path(task_dir).resolve()
     solver_path = task_dir / "workdir" / "solver.py"
@@ -189,8 +207,8 @@ def _run_solver(
     if timeout <= 0:
         timeout = DEFAULT_TIMEOUT
 
-    # 记录跑前 prediction.csv 的 mtime, 用于辅助判定本次是否真正刷新了产出.
-    pred_mtime_before = pred_path.stat().st_mtime if pred_path.exists() else None
+    solver_hash = file_digest(solver_path)
+    pred_path.unlink(missing_ok=True)
 
     t0 = time.time()
     # solver.py 会 import pandas/duckdb/tools_v2 等: 必须用当前解释器 sys.executable
@@ -210,12 +228,14 @@ def _run_solver(
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:
+        pred_path.unlink(missing_ok=True)
         return (
             f"[run_solver] TIMEOUT: solver.py 执行超过 {timeout}s 被终止. "
             "请检查是否有死循环 / 笛卡尔积 join / 超大数据全量物化; "
             "先用 explore_data 验证查询规模再运行."
         )
     except Exception as e:  # noqa: BLE001
+        pred_path.unlink(missing_ok=True)
         return f"[run_solver] 错误: 无法启动 solver.py: {e}"
     elapsed_ms = int((time.time() - t0) * 1000)
 
@@ -230,28 +250,40 @@ def _run_solver(
 
     # 三态判定
     if proc.returncode != 0:
+        pred_path.unlink(missing_ok=True)
+        rec_note = ''
+        if progress is not None:
+            rec_note = progress.note_run_result(status='FAILED', output_text=raw_output, pred_path=pred_path)
+        extra_rec = f"\n{rec_note}" if rec_note else ""
         return (
-            f"{header}\n[run_solver] FAILED: solver.py 非零退出, 见下方报错."
+            f"{header}\n[run_solver] FAILED: solver.py 非零退出, 见下方报错.{extra_rec}"
             f"{out_section}"
         )
 
-    if _RESULT_NONE_MARKER in raw_output:
+    if not pred_path.is_file():
+        if progress is not None:
+            progress.note_run_result(status='NO OUTPUT', output_text=raw_output, pred_path=pred_path)
         return (
-            f"{header}\n[run_solver] NO OUTPUT: result 仍为 None, 未写出 prediction.csv. "
+            f"{header}\n[run_solver] NO OUTPUT: 本次未写出 prediction.csv. "
             f'请在 solver.py 的 "## 进行查询" 段把 result 赋为真实查询结果后再运行.'
             f"{out_section}"
         )
 
-    # 跑通且(应当)有产出
-    pred_mtime_after = pred_path.stat().st_mtime if pred_path.exists() else None
-    if pred_mtime_before is not None and pred_mtime_after == pred_mtime_before:
-        logger.debug("run_solver: prediction.csv mtime 未变化, 可能未真正重写")
+    if solver_hash != file_digest(solver_path):
+        pred_path.unlink(missing_ok=True)
+        return f"{header}\n[run_solver] FAILED: 执行期间脚本发生变化，请重新运行。"
+    if progress is not None:
+        progress.execution_hashes = (solver_hash, file_digest(pred_path))
 
     if not inspect:
-        note = "" if pred_path.exists() else "\n[run_solver] 警告: 未找到 prediction.csv."
-        return f"{header}\n[run_solver] OK (inspect=False){note}{out_section}"
+        if progress is not None:
+            progress.note_run_result(status='OK', output_text=raw_output, pred_path=pred_path)
+        return f"{header}\n[run_solver] OK (inspect=False){out_section}"
 
-    inspect_block = _inspect_prediction(pred_path, head)
+    inspect_block = _inspect_prediction(pred_path, head, task_dir=task_dir)
+    if progress is not None:
+        st = 'OK' if inspect_block.startswith('[run_solver] OK') else 'FAILED'
+        progress.note_run_result(status=st, output_text=inspect_block, pred_path=pred_path)
     return f"{header}\n{inspect_block}{out_section}"
 
 
@@ -260,7 +292,7 @@ def _run_solver(
 # ---------------------------------------------------------------------------
 
 
-def build_run_solver_tool(task_dir: Path):
+def build_run_solver_tool(task_dir: Path, *, progress: Any = None):
     """构造一个绑定到 ``task_dir`` 的 ``run_solver`` 函数, 可直接传给 ``Tool(...)``.
 
     用法 (在 ``solver_agent.py``)::
@@ -299,7 +331,12 @@ def build_run_solver_tool(task_dir: Path):
         Returns:
             人类可读字符串, 含 exit_code / 耗时 / 三态结论 / 自检 / solver 输出.
         """
-        return _run_solver(task_dir, inspect=inspect, head=head, timeout=timeout)
+        if progress is None:
+            return _run_solver(task_dir, inspect=inspect, head=head, timeout=timeout)
+        with progress.execution_lock:
+            progress.execution_hashes = None
+            progress.has_valid_csv = False
+            return _run_solver(task_dir, inspect=inspect, head=head, timeout=timeout, progress=progress)
 
     return run_solver
 

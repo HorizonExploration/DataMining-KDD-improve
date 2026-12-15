@@ -1,4 +1,4 @@
-"""预测运行结束后独立评测；默认固定 60 题，可显式选单题用于冒烟测试。
+"""退出后发布或查看融合双评分；无融合策略的旧目录仍按原始预测评测。
 
 D4.2 加固：评分前将全部待评预测文件冻结到独立临时快照目录，双评分器均严格读取
 同一快照并按快照计算 prediction_hashes；发布 evaluation.json 前再次核验原始预测
@@ -7,6 +7,7 @@ D4.2 加固：评分前将全部待评预测文件冻结到独立临时快照目
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import importlib.util
 import json
@@ -25,6 +26,24 @@ def _load_module(name: str, path: Path) -> Any:
     sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def load_scorers(root: Path):
+    return (
+        _load_module('kdd_course_evaluator', root / 'champion/src/data_agent_baseline/run_compare_to_gt.py'),
+        _load_module('kdd_official_evaluator', root / 'DataSpace/evaluation/evaluate.py'),
+    )
+
+
+def score_snapshot(task: str, predictions: Path, bench: Path, scorers) -> tuple[dict, dict]:
+    course, official = scorers
+    course_result = course.score_task(task, bench / 'output', predictions, lambda_extra=0.1)
+    official_result = official.evaluate_task(
+        config=official.load_task_config(bench / 'evaluation/configs' / f'{task}.json'),
+        prediction_path=predictions / task / 'prediction.csv',
+        gold_path=bench / 'output' / task / 'gold.csv',
+    )
+    return course_result, official_result.to_dict()
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -62,8 +81,7 @@ def evaluate_run_dir(
 
     course_path = root / 'champion/src/data_agent_baseline/run_compare_to_gt.py'
     official_path = root / 'DataSpace/evaluation/evaluate.py'
-    course = _load_module('kdd_course_evaluator', course_path)
-    official = _load_module('kdd_official_evaluator', official_path)
+    scorers = load_scorers(root)
     bench = Path(bench_dir).resolve() if bench_dir is not None else (root / 'data/DataSpace-Benchmark')
 
     course_results: list[dict[str, Any]] = []
@@ -92,19 +110,12 @@ def evaluate_run_dir(
 
         # 2. Evaluate strictly against frozen snapshot directory
         for task in target_tasks:
-            c_res = course.score_task(
-                task, bench / 'output', snap_preds, lambda_extra=0.1,
-            )
+            c_res, official_result = score_snapshot(task, snap_preds, bench, scorers)
             if isinstance(c_res, dict) and 'pred_csv' in c_res and snapshot_hashes[task] is not None:
                 c_res = dict(c_res)
                 c_res['pred_csv'] = str(run / 'predictions' / task / 'prediction.csv')
             course_results.append(c_res)
-            config = official.load_task_config(bench / 'evaluation/configs' / f'{task}.json')
-            official_results.append(official.evaluate_task(
-                config=config,
-                prediction_path=snap_preds / task / 'prediction.csv',
-                gold_path=bench / 'output' / task / 'gold.csv',
-            ).to_dict())
+            official_results.append(official_result)
 
         if post_freeze_hook is not None:
             post_freeze_hook(run, snap_preds)
@@ -154,14 +165,82 @@ def evaluate_run_dir(
     return report
 
 
+def finalize_run(run_dir: Path, *, root: Path = ROOT, bench_dir: Path | None = None,
+                 input_root: Path | None = None) -> dict[str, Any]:
+    """Publish verified single-source Refine outputs and scores together, after solver exit."""
+    from refine_predictions import SINGLE_STAGES, final_policy, generate, verify_final
+
+    run = run_dir.resolve()
+    manifest = json.loads((run / 'run_manifest.json').read_text(encoding='utf-8'))
+    tasks = manifest['tasks']
+    if not tasks or (run / 'final').exists():
+        raise ValueError('题单为空或已存在 final/，拒绝覆盖')
+    policy = final_policy(root)
+    if manifest.get('final_policy', policy) != policy:
+        raise ValueError('Refine 规则与启动快照不一致，拒绝发布')
+    raw = evaluate_run_dir(run, tasks=tasks, root=root, bench_dir=bench_dir)
+    with tempfile.TemporaryDirectory(dir=run, prefix='.publish-') as workdir:
+        dest = Path(workdir) / 'final'
+        replay = generate([run], dest, list(SINGLE_STAGES), 3, root=root, tasks_override=tasks,
+                          input_root=input_root)
+        report = evaluate_run_dir(dest, tasks=tasks, root=root, bench_dir=bench_dir)
+        verified = {tid: item for tid, item in replay['tasks'].items() if item}
+        for tid, item in verified.items():
+            if (raw['prediction_hashes'][tid] != item['input_prediction_sha256']
+                    or report['prediction_hashes'][tid] != item['sha256']):
+                raise RuntimeError(f'融合前后预测指纹不一致: {tid}')
+        if final_policy(root) != policy or raw['evaluators'] != report['evaluators']:
+            raise RuntimeError('融合期间规则或评分器发生漂移')
+        complete = replay['source_runs'][0]['exit_code'] == 0 and len(verified) == len(tasks)
+        report.update(
+            score_basis='refine_single', complete=complete, verified_count=len(verified),
+            manifest_identity_sha256=manifest['identity_sha256'],
+            derived_identity_sha256=replay['derived_identity_sha256'],
+            raw_predictions_sha256=raw['predictions_sha256'],
+            raw_course_score_100=raw['course_score_100'],
+            raw_official_task_accuracy=raw['official_task_accuracy'],
+        )
+        for row in report['course_results']:
+            if row.get('pred_csv'):
+                row['pred_csv'] = str(run / 'final/predictions' / row['task_id'] / 'prediction.csv')
+        verify_final(run, report, manifest, dest=dest)
+        if not complete:
+            (dest / 'exit-code.txt').write_text('1\n')
+        _atomic_write_json(dest / 'evaluation.json', report)
+        dest.rename(run / 'final')
+    return report
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('run_dir', type=Path)
+    parser.add_argument('--finalize', action='store_true', help='按运行题单输出融合预测和最终双评分')
     parser.add_argument('--tasks', nargs='+', help='只评测指定题号；此结果不能作为 60 题基线')
     args = parser.parse_args(argv)
     try:
+        run = args.run_dir.resolve()
+        if run.name == 'final' and (run / 'replay.json').is_file():
+            run = run.parent
+        manifest_path = run / 'run_manifest.json'
+        manifest = json.loads(manifest_path.read_text()) if manifest_path.is_file() else {}
+        if args.finalize or 'final_policy' in manifest or (run / 'final').exists():
+            if args.tasks:
+                parser.error('融合评分使用运行题单，不可另传 --tasks')
+            if args.finalize or not (run / 'final').exists():
+                report = finalize_run(run)
+            else:
+                from refine_predictions import verify_final
+                report = json.loads((run / 'final/evaluation.json').read_text())
+                verify_final(run, report, manifest)
+            label = '最终融合' if report['complete'] else '未完成，仅诊断'
+            count = report['task_count']
+            passed = round(report['official_task_accuracy'] * count)
+            print(f"[{label}] 课程 {report['course_score_100']:.4f} / 100，官方 {passed}/{count}，"
+                  f"覆盖 {report['verified_count']}/{count}（原始诊断 {report['raw_course_score_100']:.4f}）")
+            print(f"融合预测与双评分 {run / 'final'}")
+            return 0 if report['complete'] else 1
         report = evaluate_run_dir(args.run_dir, tasks=args.tasks, root=ROOT)
-    except (ValueError, RuntimeError) as err:
+    except (OSError, ValueError, RuntimeError, KeyError, csv.Error) as err:
         raise SystemExit(str(err))
     print(json.dumps(
         {k: v for k, v in report.items() if not k.endswith('_results') and k != 'prediction_hashes'},

@@ -167,6 +167,8 @@ class CompareRunsTests(unittest.TestCase):
                         'MAX_PARALLEL': '4',
                         'MODEL_MAX_CONCURRENCY': '2',
                         'KDD_QUALITY_FEATURES': quality,
+                        'KDD_SOLVER_PROMPT': 'champion',
+                        'KDD_JOIN_DIAGNOSTICS': '0',
                         'KDD_REPAIR_LIMIT': '2' if 'repair' in quality else '0',
                         'KDD_QUALITY_POLICY_VERSION': 's0-v1',
                         'KDD_SOLVER_REQUEST_LIMIT': '80',
@@ -402,6 +404,68 @@ class CompareRunsTests(unittest.TestCase):
                 r_del, tasks=[tid], root=ROOT, bench_dir=bench, post_freeze_hook=_delete_mid_eval,
             )
         self.assertFalse((r_del / 'evaluation.json').exists())
+
+    def test_p14_07_error_classifier_hierarchy_coexistence_and_scorer_conflict(self):
+        from compare_runs import classify_prediction_errors
+        g_dir = self.root / 'err_cls'
+        g_dir.mkdir()
+        gold = g_dir / 'gold.csv'
+        gold.write_text('code,name,amt\n001,Alpha,100\n001,Alpha,100\n002,Beta,200\n', encoding='utf-8')
+
+        # 1. Missing prediction
+        r_miss = classify_prediction_errors(gold, g_dir / 'absent.csv', course_score=0.0, official_passed=False)
+        self.assertEqual(r_miss['first_provable'], 'missing_or_invalid')
+
+        # 2. Both column_mismatch and row_count_mismatch coexist cleanly
+        p_both = g_dir / 'p_both.csv'
+        p_both.write_text('id,code,name,amt\n1,001,Alpha,100\n', encoding='utf-8')
+        r_both = classify_prediction_errors(gold, p_both, course_score=90.0, official_passed=False)
+        self.assertEqual(r_both['causes'], ['column_mismatch', 'row_count_mismatch'])
+
+        # 3. Format mismatch with scorer conflict (official=True, course=0.0 like task_87)
+        g_bool = g_dir / 'gold_bool.csv'
+        g_bool.write_text('ans\nYes\n', encoding='utf-8')
+        p_bool = g_dir / 'pred_bool.csv'
+        p_bool.write_text('ans\nyes\n', encoding='utf-8')
+        r_bool = classify_prediction_errors(g_bool, p_bool, course_score=0.0, official_passed=True)
+        self.assertEqual(r_bool['causes'], ['format_mismatch'])
+        self.assertTrue(r_bool['scorer_conflict'])
+
+        # 4. Order mismatch with scorer conflict (course=100, official=False like task_103)
+        p_ord = g_dir / 'p_ord.csv'
+        p_ord.write_text('code,name,amt\n002,Beta,200\n001,Alpha,100\n001,Alpha,100\n', encoding='utf-8')
+        r_ord = classify_prediction_errors(gold, p_ord, course_score=100.0, official_passed=False)
+        self.assertEqual(r_ord['causes'], ['order_mismatch'])
+        self.assertTrue(r_ord['scorer_conflict'])
+
+        # 5. Duplicate/pairing mismatch (wrong dedup drops duplicate row -> row_count_mismatch; wrong pairing -> duplicate_or_pairing_mismatch)
+        p_pair = g_dir / 'p_pair.csv'
+        p_pair.write_text('code,name,amt\n001,Beta,100\n001,Alpha,100\n002,Alpha,200\n', encoding='utf-8')
+        r_pair = classify_prediction_errors(gold, p_pair, course_score=100.0, official_passed=False)
+        self.assertEqual(r_pair['causes'], ['duplicate_or_pairing_mismatch'])
+        for left, right in [('12345678901', '12345678902'), ('001', '1'), ('1,23', '123'), ('NA', 'NULL')]:
+            gold.write_text(f'v\n"{left}"\n')
+            p_pair.write_text(f'v\n"{right}"\n')
+            self.assertEqual(classify_prediction_errors(gold, p_pair)['causes'], ['unresolved_relation_mismatch'])
+
+    def test_input_comparison_and_physical_requests(self):
+        for label in ('base', 'candidate'):
+            directory = self.root / label
+            _write_eval(directory, [{'task_id': 'task_1', 'score': 1.0}],
+                        [{'task_id': 'task_1', 'score': 1, 'passed': True}])
+            logs = directory / 'temp/logs'
+            logs.mkdir(parents=True)
+            item = {'task_id': 'task_1', 'requests': 2, 'total_http_attempts': 9,
+                    'solver_evidence': {'data': label, 'selection': 'a', 'video': 'b', 'context': 'c'}}
+            (logs / 'token_summary.json').write_text(json.dumps({'per_task': [item]}))
+        report = compare_runs(self.root / 'base', self.root / 'candidate', self.root / 'report')
+        self.assertEqual(report['solver_input_match'], {'different': 1})
+        with (self.root / 'report/comparison.csv').open() as handle:
+            row = next(csv.DictReader(handle))
+        self.assertEqual(row['solver_input_differences'], 'data')
+        self.assertEqual(row['cand_http_attempts'], '9')
+        self.assertEqual(row['base_requests'], '2')
+        self.assertEqual(row['cand_scorer_conflict'], 'False')
 
 
 if __name__ == '__main__':

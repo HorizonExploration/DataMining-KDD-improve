@@ -2,7 +2,6 @@
 .env
 .env.*
 !.env.example
-!archive/configs/.env.deepseek.example
 *.pem
 *.key
 
@@ -33,6 +32,7 @@ htmlcov/
 /docs/*.json
 /docs/*.txt
 /docs/*.patch
+/docs/optimization/preflight_reports/
 /docs/environment-check.md
 /docs/当前项目检查与API提速分析.md
 /docs/文件结构与清理清单.md

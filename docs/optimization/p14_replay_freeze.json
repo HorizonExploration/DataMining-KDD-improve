@@ -1,0 +1,98 @@
+{
+  "date": "2026-12-14",
+  "scope": "P14-00 offline only",
+  "sources": {
+    "shared_public60_20261026": {
+      "source_run_identity_sha256": "593e0cef16140ec31dae33df7e4657e8ecee189ab553fac7b3743271c2a82799",
+      "source_predictions_sha256": "2f069faf1155f1d20f316b4bde725721a2aa54455081e2411d1e780ded4f05fd",
+      "source_exit_code": 0,
+      "coverage": 60,
+      "scores_sha256": "976d4129bb72c866267d65d1f8c021c25b22e0e16ea00713ecfa29ccc3b2e812",
+      "summary_sha256": "86d0b5e7d4141a5bf8d5619f57b43dc297ae1fbe2102b3b013ad6f80c910b991",
+      "single_identity_sha256": "500c5681696611f15922c7fa41186e09c5b4e454f151faac5452dd89e6ced68d",
+      "raw_course": 78.90266666666666,
+      "single_course": 91.81933333333333,
+      "raw_passed": 40,
+      "single_passed": 53
+    },
+    "baseline_20261213_024810_137854": {
+      "source_run_identity_sha256": "13126fd85df890ed0953c1178b2bd96801af47d7bb9fab338479aedfbb297365",
+      "source_predictions_sha256": "755d9c397c086bb2c7ffadfaf962f8e5574e0469dc708bd20efcb6d9f609fa26",
+      "source_exit_code": 1,
+      "coverage": 51,
+      "scores_sha256": "6866c7182b852fa53f981ebeeff58a2809d7445d58a7027a9c9730c8d9a5f174",
+      "summary_sha256": "40030da46dd6c58abaff78b948b821b2bac12ec36a1d8ec460b36f635f7386fc",
+      "single_identity_sha256": "ad428bd452908ff15814c3d5fe68bcf69508b86aafe22a310ddacba19ad6846a",
+      "raw_course": 59.62733333333333,
+      "single_course": 69.26633333333334,
+      "raw_passed": 27,
+      "single_passed": 37
+    },
+    "baseline_20261213_141031_356085": {
+      "source_run_identity_sha256": "d2c96d3950431444fd5c672c45dcd8fd083dcf21a2143a6db870231cb261ccb1",
+      "source_predictions_sha256": "daaf79ea5c0796561a2abcafe131f5fb0fd35100b40ef575810efa89f331dc3f",
+      "source_exit_code": 0,
+      "coverage": 60,
+      "scores_sha256": "1f0afce207cb3141567496c0d1900d7af8ed6758c8974a13eeb5cb66472508da",
+      "summary_sha256": "105fc5c3fcb4d80674bb5e345d1a9a304daaec46b931cb267674ef0026a50203",
+      "single_identity_sha256": "9a5147f1eb639ac2de813f21a6684b69e9d38014267338853e659dfa05027d22",
+      "raw_course": 72.85833333333333,
+      "single_course": 76.20833333333333,
+      "raw_passed": 33,
+      "single_passed": 41
+    },
+    "baseline_20261213_200209_473110": {
+      "source_run_identity_sha256": "fef60d76232759f84e6dd198bef7c03715bb7b44c6dbdd8a4affd18ad713f02d",
+      "source_predictions_sha256": "610abbfac78a2b27c0e1e8f20c06e1e90e1570b1f667c91c36141c7cf465db91",
+      "source_exit_code": 1,
+      "coverage": 54,
+      "scores_sha256": "023c6d3f7cc6d7c6400cc8bfe8003e809bd83d9fe3e966bf8ae3b423176cdcb4",
+      "summary_sha256": "2b2cad351239d667f6ff97f62b8bbebc45a327fc1d0005480ee35545d26e738a",
+      "single_identity_sha256": "ce0c3ddacb659eaf47e252cc76bec249d1fae5eca0138af8e6e70fdbee17dcc9",
+      "raw_course": 71.72233333333334,
+      "single_course": 74.55566666666668,
+      "raw_passed": 34,
+      "single_passed": 39
+    },
+    "baseline_1214_0341_626725": {
+      "source_run_identity_sha256": "4bc5e85e0464448cca276dcd01911eae04e22f519dc4626c40cdc83142c7f39f",
+      "source_predictions_sha256": "a4b842d3840c406447667f879d7dda61ee77891da88546e5f55aa5c6371e02e4",
+      "source_exit_code": 1,
+      "coverage": 59,
+      "scores_sha256": "9bf7858aeb7059c74d74451b8e6246c135c7c98747919b5fe41fba87af73a9ad",
+      "summary_sha256": "46f5b4e9acc0fd2d0adfd23be8ca4ead4c8a7f24eb6ceac79781957bf7179950",
+      "single_identity_sha256": "5c4b213582094b26a7479c8b73a258f3212d9188c2208c8f21f7905322d0ef15",
+      "raw_course": 78.27766666666666,
+      "single_course": 83.77783333333333,
+      "raw_passed": 39,
+      "single_passed": 48
+    },
+    "baseline_lite_1214_1635_832116": {
+      "source_run_identity_sha256": "3764b06506783903cf0335037eeba6a311f537456916c184ebcd5bfa70ede656",
+      "source_predictions_sha256": "accf9c923a6292ee540e55e1fe0a923a13e8186ed4a03e15aa7da65c58546a0e",
+      "source_exit_code": 0,
+      "coverage": 60,
+      "scores_sha256": "c4799429ac39f1736e21e3bce9d3e099d24bb1a8d27b9f1c848c283a81a00c6a",
+      "summary_sha256": "f755501459bf10dd99813e68c9d0d2bc0fc0f0869740a96402c1de75b830db7a",
+      "single_identity_sha256": "4b718d258f82785345c463ce1a65f1b97450163f4113221938408c59de9b4034",
+      "raw_course": 77.03066666666668,
+      "single_course": 84.99983333333333,
+      "raw_passed": 33,
+      "single_passed": 48
+    }
+  },
+  "refinement_source_hashes": {
+    "scripts/benchmark_replay.py": "db44a1bef1e94d1dd1665f4fbeaad746b0ba12dfee2a623eb44644334f402cad",
+    "scripts/output_contract.py": "bf8e4e985a3efe435c852835a1aa91629f97e5e4848a7deb480d2f75e59258b0",
+    "scripts/refine_predictions.py": "34da03ce99d4a49b59a106659188832676bb41255ee6c437bfcd2075757b3c54",
+    "scripts/source_checks.py": "865b3162f1f6215e5615e3f83653c235857eea600cf01f8ddc8df198dcab53ba"
+  },
+  "shared_dependency_hashes": {
+    "champion/src/data_agent_baseline/tools_v2/artifact_cache.py": "06371cc344a8ea9ebd7c9cc015e5587825796f88e5d7e53c6977ec0cea24bc77",
+    "champion/src/data_agent_baseline/tools_v2/run_state.py": "4df50b43a6a1bfa158653c2d7fbe7814b6bcea21101fdb70006bd2b11f4eee3e"
+  },
+  "evaluators": {
+    "course_sha256": "b5caea96317f6e37c0738bec96d19a098d8cbeb1105e924530830d40b6977846",
+    "official_sha256": "9eeb1edcc72d963610f497ebf98287887659f52656092ada0a55290a066bfbc8"
+  }
+}

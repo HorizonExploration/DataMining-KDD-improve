@@ -31,6 +31,8 @@ MANAGED_CONFIG_KEYS = (
     'KDD_DOC_CACHE_MODE',
     'KDD_DOC_CACHE_DIR',
     'KDD_QUALITY_FEATURES',
+    'KDD_SOLVER_PROMPT',
+    'KDD_JOIN_DIAGNOSTICS',
     'KDD_REPAIR_LIMIT',
     'KDD_SOLVER_REQUEST_LIMIT',
     'KDD_MAX_STAGE_REQUESTS',
@@ -61,6 +63,8 @@ def fallback_defaults(root: Path) -> dict[str, str]:
         'KDD_DOC_CACHE_MODE': 'off',
         'KDD_DOC_CACHE_DIR': str(root / 'cache/doc_extract'),
         'KDD_QUALITY_FEATURES': '',
+        'KDD_SOLVER_PROMPT': 'champion',
+        'KDD_JOIN_DIAGNOSTICS': '0',
         'KDD_REPAIR_LIMIT': '',
         'KDD_SOLVER_REQUEST_LIMIT': '80',
         'KDD_MAX_STAGE_REQUESTS': '0',
@@ -96,6 +100,8 @@ def resolve_runtime_env(
 
     quality = resolve_quality_settings(resolved)
     resolved['KDD_QUALITY_FEATURES'] = quality['features_str']
+    resolved['KDD_SOLVER_PROMPT'] = quality['solver_prompt']
+    resolved['KDD_JOIN_DIAGNOSTICS'] = str(int(quality['join_diagnostics']))
     resolved['KDD_REPAIR_LIMIT'] = str(quality['repair_limit'])
 
     validate_runtime_env(resolved, root=root)
@@ -150,6 +156,7 @@ def build_config_preview(env: Mapping[str, str], *, root: Path) -> dict[str, Any
     """Safe non-credential summary matching dry-run fields across preflight, launch, and resume."""
     cache_p = Path(env['KDD_DOC_CACHE_DIR']).expanduser()
     cache_p = str((cache_p if cache_p.is_absolute() else Path(root).resolve() / cache_p).resolve())
+    quality = resolve_quality_settings(env)
     return {
         'model': env['MODEL_NAME'],
         'video_model': env.get('MODEL_VIDEO_NAME', ''),
@@ -165,8 +172,11 @@ def build_config_preview(env: Mapping[str, str], *, root: Path) -> dict[str, Any
         'asr_backend': env['ASR_BACKEND'],
         'document_cache': env['KDD_DOC_CACHE_MODE'],
         'cache_dir': cache_p,
-        'quality_features': [x for x in env.get('KDD_QUALITY_FEATURES', '').split(',') if x],
-        'repair_limit': int(env.get('KDD_REPAIR_LIMIT', '0')),
+        'quality_mode': quality['mode'],
+        'solver_prompt': quality['solver_prompt'],
+        'join_diagnostics': quality['join_diagnostics'],
+        'quality_features': list(quality['features']),
+        'repair_limit': int(quality['repair_limit']),
         'solver_request_limit': int(env.get('KDD_SOLVER_REQUEST_LIMIT', '80')),
         'max_stage_requests': int(env.get('KDD_MAX_STAGE_REQUESTS', '0') or '0'),
         'task_wall_seconds': env.get('KDD_TASK_WALL_SECONDS', '') or None,

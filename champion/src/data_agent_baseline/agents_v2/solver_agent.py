@@ -133,11 +133,74 @@ edit_solver 需要输入行号和行hash进行定位和修改. 参数中 start_l
 """ + DUCKDB_DIALECT_NOTE
 
 
+_P13_PROMPT_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    (
+        "- 所有结构化数据(json/csv/db/sqlite)均已在solver.py中读取为pandas DataFrame, 直接使用这些df, 不要再尝试去访问原文件.",
+        "- 所有结构化数据(json/csv/sqlite)已注册为 DuckDB 视图(裸名或 `df_xxx`), 直接在 `run_sql(...)` 查询, 勿直读 `./context/`.",
+    ),
+    (
+        "最终评分忽略列名和行顺序, 但按每列取值集合匹配; 多余列会扣分, 行集/空值处理错误会导致目标列无法匹配.",
+        "最终评分忽略列名; 题目要求排序/排名/时间顺序时须严格保持行序; 多余列会扣分, 行集/空值错误会导致无法匹配.",
+    ),
+    (
+        "\n保存前自检: 运行solver.py后检查prediction.csv的shape、列名、前几行和各列非空数. 如果输出列数、行数、NULL分布与题意不符, 先修正再结束.\n",
+        "\n",
+    ),
+    (
+        "连续多次编辑文件时,下一次编辑前必须要先 read_solver,因为行号和行hash可能因为之前的编辑发生改变.",
+        "edit_solver 会返回受影响行最新 `行号:hash` 快照可直接续改; 仅改快照外行时再调 read_solver.",
+    ),
+    (
+        "- 对某列进行排序时, 务必要排除掉null值",
+        "- 排序与 NULL: 仅极值/排名/TopN 或题面要求时排除 NULL; 全量列出并排序时保留 NULL (可用 `NULLS LAST`).",
+    ),
+)
+
+
+_P14_PROMPT_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    (
+        """## 解题前口径决策
+在写最终SQL前, 先在solver.py查询区域用简短注释明确:
+- 目标输出列是什么, 是否需要辅助列;
+- 数据源表与字段映射, 字段名相近时以knowledge.md和视频口径中的字段定义为准; 不要仅凭名称相似、缩写或领域直觉互相替代;
+- 过滤条件、聚合/去重粒度、时间口径;
+- 是否保留NULL、是否需要排序/LIMIT, 以及行集粒度. 先判断题型, 分三类:""",
+        """## 解题前口径决策
+在写最终SQL前, 先在solver.py查询区域用简短注释明确:
+- 目标总体与关联顺序: 哪张表定义目标总体, 保留合法交集(勿盲目改 LEFT JOIN); 判断应先关联再排名/聚合还是先聚合再关联, 及连接/排序是否产生 1:N 展开;
+- 行粒度与输出边界: 数实体按非空稳定键去重，数事件保留合法重复。区分前 N 个位置与前 N 个不同值。仅求多指标最大最小值时每组一行，求对应对象才展开并列明细。
+- 按题意、knowledge.md 与视频定义选展示列，区分全称、简称和代码；明确数值需区分估算与确数。`result` 可留连接/源序键，按要求显式排序后 `pred_df` 仅提交目标列，核对行列数与 NULL。先判断题型, 分三类:""",
+    ),
+)
+
+
+def build_solver_system_instruction(task_dir: Path, *, solver_prompt: str = 'champion') -> str:
+    """Select the prompt independently of runtime protection."""
+    if solver_prompt not in ('champion', 'p13', 'p14'):
+        raise ValueError(f'Unknown solver prompt: {solver_prompt}')
+    dir_tree = tools_v2.describe_tool.generate_dir_tree(task_dir)
+    text = _SYSTEM_INSTRUCTION_STATIC.format(dir_tree=dir_tree)
+    if solver_prompt in ('p13', 'p14'):
+        for old, new in _P13_PROMPT_REPLACEMENTS:
+            if old not in text:
+                raise ValueError(f'P13 prompt replacement anchor missing: {old[:60]!r}')
+            text = text.replace(old, new, 1)
+    if solver_prompt == 'p14':
+        for old, new in _P14_PROMPT_REPLACEMENTS:
+            if old not in text:
+                raise ValueError(f'P14 prompt replacement anchor missing: {old[:60]!r}')
+            text = text.replace(old, new, 1)
+    return text
+
+
 def build_solver_agent(
     task_dir: Path,
     *,
     model: Any,
     subagent: bool = False,
+    progress: Any = None,
+    solver_prompt: str = 'champion',
+    join_diagnostics: bool = False,
 ) -> Any:
     """为单个任务创建一个新的 solver agent.
 
@@ -148,24 +211,22 @@ def build_solver_agent(
         task_dir: 任务根目录 (例如 ``temp/task_001``).
         model: pydantic_ai 模型实例.
         subagent: 是否启用 subagent 能力, 默认关闭.
+        progress: 可选运行保护控制器。
+        solver_prompt: champion、p13 或 p14。
+        join_diagnostics: 是否在探查结果中附加关联统计。
 
     Returns:
         配置好 system_instruction、工具集、上下文管理器等参数的 deep agent.
     """
-    dir_tree = tools_v2.describe_tool.generate_dir_tree(task_dir)
-    system_instruction = _SYSTEM_INSTRUCTION_STATIC.format(dir_tree=dir_tree)
+    system_instruction = build_solver_system_instruction(task_dir, solver_prompt=solver_prompt)
 
     # explore_data: 让 agent 在写 solver.py 前/卡住时直接 SQL 探查 csv/json/sqlite.
-    explore_fn = build_explore_tool(task_dir)
+    explore_fn = build_explore_tool(task_dir, progress=progress, join_diagnostics=join_diagnostics)
     # run_solver: agent 唯一的"执行"通道 —— 跑 ./workdir/solver.py 并自检产出.
-    # 替代旧的通用 execute(已移除), 杜绝在 heredoc 里手写脏路径绕开 explore_data.
-    run_solver_fn = build_run_solver_tool(task_dir)
-    # read_solver / edit_solver: 路径写死 ./workdir/solver.py 的专用读写工具,
-    # 替代 deep agent 自带的整组 console 工具(ls/glob/grep/read_file/write_file/
-    # edit_file). 收窄文件能力到唯一需要的动作, 杜绝 agent 用 read_file/grep 翻
-    # context/ 原文绕开 explore_data, 也去掉 ls/glob 这类(所有表已注册后)纯噪音.
+    run_solver_fn = build_run_solver_tool(task_dir, progress=progress)
+    # read_solver / edit_solver: 路径写死 ./workdir/solver.py 的专用读写工具
     read_solver_fn = build_read_solver_tool(task_dir)
-    edit_solver_fn = build_edit_solver_tool(task_dir)
+    edit_solver_fn = build_edit_solver_tool(task_dir, progress=progress)
 
     agent = create_deep_agent(
         model=model,  # 必须显式传入, 否则会去找 anthropic 的 key

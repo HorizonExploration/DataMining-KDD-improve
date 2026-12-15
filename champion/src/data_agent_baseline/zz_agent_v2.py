@@ -8,10 +8,9 @@ from agents_v2 import hashline_patch  # noqa: F401
 
 from pydantic_deep import create_default_deps
 
-from pydantic_deep import create_summarization_processor
-
 from tqdm import tqdm
 import asyncio
+import hashlib
 import json
 import os
 import shutil
@@ -21,11 +20,13 @@ from typing import Any
 import httpx
 from pydantic_ai import capture_run_messages
 from pydantic_ai.exceptions import ModelHTTPError
-from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelResponse
+from pydantic_ai.messages import ModelResponse
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 from tools_v2 import general_tools
 from tools_v2 import model_http
+from tools_v2.artifact_cache import digest_json, file_digest
+from tools_v2.quality_config import resolve_quality_settings
 from tools_v2.timing import TaskTimer, format_timing_summary
 from loguru import logger  # 若需要提交时不展示, 使用 debug
 
@@ -40,11 +41,29 @@ from pydantic_ai.models import ModelRequestContext
 # 避免日志/计数互相干扰.
 
 
+def _solver_evidence(task_dir, docs, tables, video_parts, instructions, context):
+    def part_digest(part):
+        content = getattr(part, 'data', part)
+        return hashlib.sha256(content).hexdigest() if isinstance(content, bytes) else digest_json(content)
+
+    return {
+        'data': digest_json({
+            str(path.relative_to(task_dir)): file_digest(path)
+            for path in (task_dir / 'context').rglob('*')
+            if path.is_file() and path.suffix.lower() in {'.db', '.sqlite', '.sqlite3', '.csv', '.json', '.parquet', '.xlsx'}
+        }),
+        'selection': digest_json([sorted(items) if items is not None else None for items in (docs, tables)]),
+        'video': digest_json([part_digest(part) for part in video_parts or []]),
+        'context': digest_json([instructions, context]),
+    }
+
+
 def _make_round_hooks(
     task_id: str,
     *,
     stage_budget: model_http.StageRequestBudget | None = None,
     wall_deadline: float | None = None,
+    progress: Any = None,
 ):
     """为单个 task 构造一组独立的 round hooks (闭包持有计数器和 task_id)."""
     import time as _t
@@ -59,6 +78,8 @@ def _make_round_hooks(
             rem = stage_budget.remaining()
             if rem is not None and rem <= 0:
                 raise model_http.BudgetExhaustedError("stage_request_budget_exhausted")
+        if progress is not None:
+            progress.before_model_request()
         counter["n"] += 1
         counter["t_start"] = _t.perf_counter()
         logger.info(
@@ -78,7 +99,10 @@ def _make_round_hooks(
     ) -> object:
         round_elapsed = _t.perf_counter() - counter["t_start"]
         counter["round_times"].append(round_elapsed)
-        tool_names = _extract_tool_names_from_response(response)
+        raw_tool_names = _extract_tool_names_from_response(response, unique=False)
+        if progress is not None:
+            progress.after_model_request(raw_tool_names)
+        tool_names = list(dict.fromkeys(raw_tool_names))
         if tool_names:
             logger.info(
                 "[{}] 🛠️ round #{} {:.1f}s tools: {}",
@@ -98,7 +122,7 @@ def _make_round_hooks(
     return hooks
 
 
-def _extract_tool_names_from_response(response) -> list[str]:
+def _extract_tool_names_from_response(response, *, unique: bool = True) -> list[str]:
     """从模型响应中提取本轮实际产生的工具调用名."""
     tool_names: list[str] = []
     for part in getattr(response, "parts", None) or []:
@@ -109,20 +133,15 @@ def _extract_tool_names_from_response(response) -> list[str]:
         )
         if isinstance(name, str) and name:
             tool_names.append(name)
-    seen: set[str] = set()
-    unique_names: list[str] = []
-    for n in tool_names:
-        if n not in seen:
-            seen.add(n)
-            unique_names.append(n)
-    return unique_names
+    if not unique:
+        return tool_names
+    return list(dict.fromkeys(tool_names))
 
 
 import tools_v2
 import tools_v2.describe_tool
 from tools_v2.scaffold_tool import generate_solver_scaffold
 from agents_v2.solver_agent import build_solver_agent
-from agents_v2.pre_agent import run_pre_agent
 from agents_v2.agent_util import save_history, build_workdir_local_backend
 from doc_tools.doc_prepare import prepare_doc_tables_async, render_solver_hint
 from agents_v2.doc_relevance_agent import run_doc_relevance_async
@@ -134,9 +153,6 @@ from video.build_video_input import video_parts_for_task
 
 # 并行执行 task 的最大并发数, 通过 semaphore 限制
 MAX_PARALLEL_TASKS = 16  # 只影响本地, docker由dockerfile环境变量控制
-
-# pre-agent 多轮投票次数 (>=1, <=1 时不投票直接单轮)
-PRE_AGENT_VOTE_ROUNDS = 3
 
 # 视频结果判定 (video_result_agent): 判断"答案是否已直接显示在视频里, 是否建议直接采纳".
 # 仅产出**建议**注入 solver prompt, 最终是否采纳由 solver agent 自行决定。<=0 时关闭。
@@ -247,13 +263,9 @@ def commit_task_prediction(
     solver_path: Path | None = None,
     solver_mtime_before: float | None = None,
     solver_sha256_before: str | None = None,
-    contract: Any = None,
     quality_features: set[str] | None = None,
-    independent_stats: dict | None = None,
-    extra_checks: list | None = None,
-    stats_provider: Any = None,
-    extra_checks_provider: Any = None,
     video_direct_write: bool = False,
+    execution_hashes: tuple[str, str] | None = None,
 ) -> dict:
     """Unified submission exit for SQL solver, video direct-write, residual, and fallback paths (S1-04, R1-R3).
 
@@ -261,8 +273,7 @@ def commit_task_prediction(
     writes ``validation.json`` when quality features are enabled, and decides whether
     a completion receipt may be issued.
     """
-    from tools_v2.artifact_cache import file_digest
-    from tools_v2.run_state import valid_csv
+    from tools_v2.run_state import valid_csv, validate_prediction_structural
 
     features = set(quality_features or ())
     prediction_file = task_work_dir / 'prediction.csv'
@@ -309,46 +320,30 @@ def commit_task_prediction(
                 prediction_file, target_file, source_kind, csv_ok)
 
     # Clear source_kind ambiguity: only run_ok without fallback produces a receipt-eligible prediction
-    source_clear = bool(run_ok and not fallback_ran and csv_ok)
+    source_clear = bool(run_ok and not fallback_ran and csv_ok and pre_sha == post_sha)
+    if 'lite' in features and not video_direct_write:
+        source_clear = bool(source_clear and solver_path and solver_path.is_file()
+                            and execution_hashes == (file_digest(solver_path), post_sha))
     validation_summary = None
     validation_sha256 = None
 
-    if features:
-        from tools_v2.output_validate import validate_prediction, write_validation_report
-        source_info = {
-            'source_kind': source_kind,
-            'run_ok': bool(run_ok),
-            'fallback_ran': bool(fallback_ran),
-            'pre_copy_sha256': pre_sha,
-            'post_copy_sha256': post_sha,
-        }
-        cur_stats = stats_provider() if stats_provider is not None else independent_stats
-        cur_extra = extra_checks_provider(target_file, source_kind) if extra_checks_provider is not None else extra_checks
-        report = validate_prediction(
-            target_file,
-            contract,
-            independent_stats=cur_stats,
-            source_info=source_info,
-            extra_checks=cur_extra,
-            task_id=task_id,
-            enabled_features=features,
-        )
-        # Re-validate if file hash changed between pre-check and final committed bytes
-        if report.get('prediction_sha256') != file_digest(target_file):
-            cur_stats = stats_provider() if stats_provider is not None else independent_stats
-            cur_extra = extra_checks_provider(target_file, source_kind) if extra_checks_provider is not None else extra_checks
-            report = validate_prediction(
-                target_file,
-                contract,
-                independent_stats=cur_stats,
-                source_info=source_info,
-                extra_checks=cur_extra,
-                task_id=task_id,
-                enabled_features=features,
-            )
+    source_info = {
+        'source_kind': source_kind,
+        'run_ok': bool(run_ok),
+        'fallback_ran': bool(fallback_ran),
+        'pre_copy_sha256': pre_sha,
+        'post_copy_sha256': post_sha,
+        'executed_solver_sha256': execution_hashes[0] if execution_hashes else None,
+        'receipt_eligible': source_clear,
+    }
+    if 'lite' in features:
         val_path = task_out_dir / 'validation.json'
-        write_validation_report(val_path, report)
-        validation_sha256 = file_digest(val_path)
+        report, validation_sha256 = validate_prediction_structural(
+            target_file,
+            val_path,
+            task_id=task_id,
+            source_info=source_info,
+        )
         validation_summary = {
             'status': report['status'],
             'unresolved': report['unresolved'],
@@ -434,20 +429,13 @@ async def process_one_task(
         wall_deadline = (task_started_mono + task_wall_cap) if task_wall_cap is not None else None
         cumulative_solver_stats = _empty_run_stats()
         solver_requests_used = 0
-        repair_requests_used = 0
         budget_stop_reason = ''
-        repair_stop_reason = ''
-        final_msgs_for_stats: list[Any] = []
         run_ok = False
         fallback_ran = False
         scaffold_path = None
         solver_mtime_before = None
         solver_sha256_before = None
-        video_evidence_bundle = None
-        video_evidence_hint = ""
         video_result = None
-        task_contract = None
-        field_ev = None
         doc_prep = None
         relevant_stems = None
         relevant_table_names = None
@@ -467,14 +455,6 @@ async def process_one_task(
                 coro.close()
                 raise asyncio.TimeoutError('wall_clock_exhausted')
             return await asyncio.wait_for(coro, timeout=rem)
-
-        def _read_solver_text() -> str:
-            if scaffold_path is not None and scaffold_path.is_file():
-                try:
-                    return scaffold_path.read_text(encoding='utf-8')
-                except OSError:
-                    return ''
-            return ''
 
         task_dir = task_temp_dir
         task_json = task_dir / 'task.json'
@@ -514,9 +494,17 @@ async def process_one_task(
             except Exception as e:
                 logger.exception('task {} video preprocess failed (skip): {}', cur_task_id, e)
 
-        from tools_v2.quality_config import resolve_quality_settings
         quality_cfg = resolve_quality_settings()
         quality_features = set(quality_cfg['features'])
+        lite_progress = None
+        if 'lite' in quality_features:
+            from tools_v2.solver_progress import SolverProgressController
+            lite_progress = SolverProgressController(
+                task_id=cur_task_id,
+                request_cap=solver_req_cap,
+                task_wall_cap=task_wall_cap,
+                wall_deadline=wall_deadline,
+            )
 
         if not budget_stop_reason and video_parts and VIDEO_RESULT_VOTE_ROUNDS > 0:
             try:
@@ -529,16 +517,6 @@ async def process_one_task(
                 logger.info('[{}] video_result: decision={} hda={} conf={}',
                             cur_task_id, video_result.decision,
                             video_result.has_displayed_answer, video_result.confidence)
-                if 'video' in quality_features and video_result.evidence_bundle:
-                    from agents_v2.video_result_agent import (
-                        VideoEvidenceBundle,
-                        render_video_evidence_constraint,
-                        save_video_evidence,
-                    )
-                    bundle = VideoEvidenceBundle(**video_result.evidence_bundle)
-                    video_evidence_bundle = bundle.to_dict()
-                    save_video_evidence(task_log_dir, bundle, task_identity=os.environ.get('KDD_RUN_IDENTITY', ''))
-                    video_evidence_hint = render_video_evidence_constraint(bundle)
             except asyncio.CancelledError:
                 raise
             except asyncio.TimeoutError:
@@ -640,53 +618,6 @@ async def process_one_task(
             except Exception as e:
                 logger.exception('table_relevance failed for {}: {}', cur_task_id, e)
 
-        def _live_stats_provider() -> dict[str, Any] | None:
-            if 'logic' not in quality_features:
-                return None
-            try:
-                from tools_v2.output_validate import build_independent_stats_for_task
-                return build_independent_stats_for_task(task_temp_dir, _read_solver_text(), task_contract)
-            except Exception as e:  # noqa: BLE001
-                logger.warning('task {} independent stats failed (fallback to unknown): {}', cur_task_id, e)
-                return {
-                    'scope_proven': False,
-                    'query_consistency': 'unknown',
-                    'reason': f'stats_error:{type(e).__name__}',
-                }
-
-        def _live_extra_checks_provider(pred_file: Path | None = None, source_kind: str = '') -> list[dict[str, Any]] | None:
-            checks: list[dict[str, Any]] = []
-            cur_pred = pred_file or prediction_file
-            cur_solver = _read_solver_text()
-            if 'fields' in quality_features and field_ev is not None:
-                from tools_v2.field_disambiguation import check_prediction_field_pairing
-                ans_type = task_contract.answer_type if task_contract is not None else 'unknown'
-                checks.extend(check_prediction_field_pairing(
-                    field_ev, pred_path=cur_pred, solver_code=cur_solver, answer_type=ans_type,
-                ))
-            if 'document' in quality_features:
-                from tools_v2.doc_evidence import run_doc_evidence_checks_for_task
-                latest_doc_ev = run_doc_evidence_checks_for_task(
-                    task_temp_dir,
-                    task_log_dir,
-                    relevant_stems=relevant_stems,
-                    question=task_question,
-                    knowledge=knowledge_md,
-                    pred_path=cur_pred,
-                    solver_code=cur_solver,
-                    task_identity=os.environ.get('KDD_RUN_IDENTITY', ''),
-                )
-                checks.extend(latest_doc_ev.get('validation_checks') or [])
-            if 'video' in quality_features and video_evidence_bundle is not None:
-                from agents_v2.video_result_agent import validate_video_scope_constraint
-                is_direct = ('result = None' in cur_solver) or ('run_sql(' not in cur_solver)
-                inferred_kind = source_kind or ('video_direct_write' if is_direct else 'sql_solver')
-                checks.extend(validate_video_scope_constraint(
-                    video_evidence_bundle, cur_pred, source_kind=inferred_kind, solver_code=cur_solver,
-                    contract=task_contract, question=task_question,
-                ))
-            return checks or None
-
         if not budget_stop_reason:
             with timer.stage("build_agent"):
                 local_backend = build_workdir_local_backend(task_dir)
@@ -694,26 +625,23 @@ async def process_one_task(
                 # workdir + scaffold 已就绪, 此时再创建 solver agent,
                 # 这样 build_solver_agent 内部能扫描到真实目录结构, 把
                 # 真实目录树注入 system_instruction.
-                agent = build_solver_agent(task_dir, model=MODEL)
+                agent = build_solver_agent(
+                    task_dir, model=MODEL, progress=lite_progress,
+                    solver_prompt=quality_cfg['solver_prompt'],
+                    join_diagnostics=quality_cfg['join_diagnostics'],
+                )
 
                 # 注入轮数打印 hook (每个 task 一组独立 hooks + 计数器, 闭包持有 task_id).
                 agent._root_capability.capabilities.append(_make_round_hooks(
-                    cur_task_id, stage_budget=stage_budget, wall_deadline=wall_deadline,
+                    cur_task_id,
+                    stage_budget=stage_budget,
+                    wall_deadline=wall_deadline,
+                    progress=lite_progress,
                 ))
 
                 desc_str = tools_v2.describe_tool.describe_context_dir(
                     task_dir, 'context', skip_knowledge=True, collapse_keys=collapse_keys,
                 )
-
-        # # pre agent: 从 knowledge.md 抽取与 question 相关的 use cases
-        # pre_agent_out = await run_pre_agent(
-        #     model=MODEL,
-        #     task_question=task_question,
-        #     knowledge_md=knowledge_md,
-        #     # skill_info=skill_info,
-        #     log_path=task_log_dir / 'pre_allmsg.json',
-        #     vote_rounds=PRE_AGENT_VOTE_ROUNDS,
-        # )
 
 
         video_rules = (
@@ -778,11 +706,13 @@ async def process_one_task(
                     "- 含义: 不要试图从视频面板里直接抄答案; 请按视频里的规则/口径, 用 solver.py 对结构化数据计算得出最终结果。\n"
                 )
 
-        agent_instruction = "\n\n" \
-         + f'`context/knowledge.md`描述任务涉及的字段和相关知识,内容如下:\n' + knowledge_md \
-         + video_rules \
-         + video_result_hint \
-         # + f"\n\n{skill_info}\n"
+        agent_instruction = (
+            "\n\n"
+            + '`context/knowledge.md`描述任务涉及的字段和相关知识,内容如下:\n'
+            + knowledge_md
+            + video_rules
+            + video_result_hint
+        )
 
         context_info = 'You have following context files:\n\n' + desc_str + '\n\n'
 
@@ -796,9 +726,10 @@ async def process_one_task(
 
         scaffold_hint = ""
         if scaffold_path is not None:
+            view_note = "已注册为 DuckDB 视图" if quality_cfg['solver_prompt'] in ('p13', 'p14') else "已加载为 DataFrame"
             scaffold_hint = (
                 "\n\n注意:`workdir/solver.py` 已经预生成了脚手架代码,"
-                "包含正确的输入输出路径、所有数据文件的读取逻辑(已加载为 DataFrame)、"
+                f"包含正确的输入输出路径、所有数据文件的读取逻辑({view_note})、"
                 "以及最终保存到 `workdir/prediction.csv` 的样板. "
                 "**请直接在该文件已有的 `## 进行查询` 段补全 SQL 逻辑并替换 `pred_df`**, "
                 "不要修改路径定义、读数据 block 和最后的保存行,也不要新建 solver.py.\n"
@@ -807,7 +738,6 @@ async def process_one_task(
             f"{context_info}"
             f"{doc_db_hint}"
             f"通过完成 `solver.py` 完成任务:\n{task_question}\n"
-            # f"这是从knowledge.md中预抽取的与任务有关的use cases,仔细理解这些示例中的术语和方法,有助于完成任务.\n {pre_agent_out.model_dump()}"
             f"{scaffold_hint}"
         )
 
@@ -816,7 +746,15 @@ async def process_one_task(
         # 交错前置到 user_input 之前 (图片+版面+旁白). 无视频时 video_parts 为 [],
         # final_input 保持纯文本不变.
         final_input = user_input
+        solver_evidence = None
         if not budget_stop_reason:
+            try:
+                solver_evidence = await asyncio.to_thread(
+                    _solver_evidence, task_dir, relevant_stems, relevant_table_names, video_parts,
+                    agent_instruction, [context_info, doc_db_hint, task_question],
+                )
+            except (OSError, TypeError, ValueError) as exc:
+                logger.warning('Solver evidence unavailable: {}', type(exc).__name__)
             if video_parts:
                 video_intro = (
                     "任务附带一段操作讲解视频(briefing.mp4). 下面按时间轴交错给出"
@@ -831,82 +769,8 @@ async def process_one_task(
             deps = create_default_deps(local_backend)
             prediction_file = task_work_dir / 'prediction.csv'
 
-            task_contract = None
-            if quality_features & {'projection', 'logic', 'fields', 'document', 'video', 'repair'}:
-                from tools_v2.output_contract import (
-                    extract_minimal_contract,
-                    render_logic_guardrail_hint,
-                    render_projection_hint,
-                    save_requirements,
-                )
-                task_contract = extract_minimal_contract(
-                    task_question, knowledge=knowledge_md, task_id=cur_task_id,
-                )
-                save_requirements(task_log_dir, task_contract, attempt=1, task_identity=os.environ.get('KDD_RUN_IDENTITY', ''))
-                if 'projection' in quality_features:
-                    agent_instruction += render_projection_hint(task_contract)
-                if 'logic' in quality_features:
-                    agent_instruction += render_logic_guardrail_hint()
-
-            field_ev = None
-            if 'fields' in quality_features:
-                try:
-                    from tools_v2.explore_tool import _get_state
-                    from tools_v2.field_disambiguation import (
-                        disambiguate_entity_and_display_fields,
-                        render_field_disambiguation_hint,
-                        save_field_evidence,
-                    )
-                    ds_state = _get_state(task_dir)
-                    field_ev = disambiguate_entity_and_display_fields(
-                        ds_state,
-                        question=task_question,
-                        knowledge=knowledge_md,
-                        relevant_tables=relevant_table_names,
-                    )
-                    save_field_evidence(task_log_dir, field_ev, task_identity=os.environ.get('KDD_RUN_IDENTITY', ''))
-                    f_hint = render_field_disambiguation_hint(field_ev)
-                    if f_hint:
-                        agent_instruction += f_hint
-                except Exception as e:
-                    logger.warning('task {} field disambiguation failed (skip): {}', cur_task_id, e)
-
-            doc_ev = None
-            if 'document' in quality_features:
-                try:
-                    from tools_v2.doc_evidence import (
-                        render_doc_evidence_hint,
-                        run_doc_evidence_checks_for_task,
-                    )
-                    doc_ev = run_doc_evidence_checks_for_task(
-                        task_temp_dir,
-                        task_log_dir,
-                        relevant_stems=relevant_stems,
-                        question=task_question,
-                        knowledge=knowledge_md,
-                        task_identity=os.environ.get('KDD_RUN_IDENTITY', ''),
-                    )
-                    d_hint = render_doc_evidence_hint(doc_ev)
-                    if d_hint:
-                        agent_instruction += d_hint
-                except Exception as e:
-                    logger.warning('task {} doc evidence check failed (skip): {}', cur_task_id, e)
-
-            if video_evidence_hint:
-                agent_instruction += video_evidence_hint
-
             solver_mtime_before = scaffold_path.stat().st_mtime if scaffold_path and scaffold_path.exists() else None
-            from tools_v2.artifact_cache import file_digest as _file_digest
-            solver_sha256_before = _file_digest(scaffold_path) if scaffold_path and scaffold_path.exists() else None
-            repair_budget = None
-            if 'repair' in quality_features and int(quality_cfg['repair_limit']) > 0:
-                from tools_v2.repair_controller import RepairBudget
-                repair_budget = RepairBudget(
-                    max_repairs=int(quality_cfg['repair_limit']),
-                    max_wall_seconds=task_wall_cap,
-                    max_requests=solver_req_cap,
-                    started_monotonic=task_started_mono,
-                )
+            solver_sha256_before = file_digest(scaffold_path) if scaffold_path and scaffold_path.exists() else None
 
         model_stop_reason = None
         for attempt in range(1, (0 if budget_stop_reason else MAX_ATTEMPTS) + 1):
@@ -940,6 +804,9 @@ async def process_one_task(
                     logger.warning('task {} attempt {}: restore scaffold failed: {}',
                                    cur_task_id, attempt, e)
             prediction_file.unlink(missing_ok=True)
+            if lite_progress is not None:
+                lite_progress.execution_hashes = None
+                lite_progress.has_valid_csv = False
             run_ok = False
             result = None
             attempt_msgs_list: list[Any] = []
@@ -979,22 +846,30 @@ async def process_one_task(
                     except_file.touch(exist_ok=True)
                     except_file.write_text(str(e))
                 except Exception as e:
-                    if (isinstance(e, ModelHTTPError) and e.status_code == 400
-                            and 'cannot use strict tool with non-strict tool' in str(e).lower()):
-                        model_stop_reason = 'incompatible_tool_schema'
-                    err_str_low = str(e).lower()
-                    cause = getattr(e, '__cause__', None)
-                    if (
-                        isinstance(e, httpx.TransportError)
-                        or isinstance(cause, httpx.TransportError)
-                        or 'connection error' in err_str_low
-                        or 'connecterror' in err_str_low
-                    ):
-                        attempt_transport_err = True
-                    logger.exception('task {} attempt {} failed: {}', cur_task_id, attempt, e)
-                    except_file = task_log_dir / 'exception.txt'
-                    except_file.touch(exist_ok=True)
-                    except_file.write_text(str(e))
+                    from tools_v2.solver_progress import SolverConvergenceStop
+                    if isinstance(e, SolverConvergenceStop):
+                        budget_stop_reason = e.reason
+                        logger.warning('task {} attempt {} stopped on convergence guard: {}', cur_task_id, attempt, e)
+                        except_file = task_log_dir / 'exception.txt'
+                        except_file.touch(exist_ok=True)
+                        except_file.write_text(str(e))
+                    else:
+                        if (isinstance(e, ModelHTTPError) and e.status_code == 400
+                                and 'cannot use strict tool with non-strict tool' in str(e).lower()):
+                            model_stop_reason = 'incompatible_tool_schema'
+                        err_str_low = str(e).lower()
+                        cause = getattr(e, '__cause__', None)
+                        if (
+                            isinstance(e, httpx.TransportError)
+                            or isinstance(cause, httpx.TransportError)
+                            or 'connection error' in err_str_low
+                            or 'connecterror' in err_str_low
+                        ):
+                            attempt_transport_err = True
+                        logger.exception('task {} attempt {} failed: {}', cur_task_id, attempt, e)
+                        except_file = task_log_dir / 'exception.txt'
+                        except_file.touch(exist_ok=True)
+                        except_file.write_text(str(e))
                 finally:
                     suffix = 'ok' if run_ok else 'failed'
                     log_file = task_log_dir / f'solver_allmsg.{suffix}.attempt{attempt}.json'
@@ -1004,7 +879,6 @@ async def process_one_task(
                         else (list(result.all_messages()) if result is not None and hasattr(result, 'all_messages') else [])
                     )
                     if attempt_msgs_list:
-                        final_msgs_for_stats = attempt_msgs_list
                         save_history(attempt_msgs_list, log_file)
                         logger.info('saved {} messages to {}', len(attempt_msgs_list), log_file)
                         attempt_stats = aggregate_run_stats(attempt_msgs_list)
@@ -1021,126 +895,6 @@ async def process_one_task(
             # 真结束条件: run 成功 (未抛异常) 且产出了 prediction.csv.
             if run_ok and prediction_file.exists():
                 logger.info('task {} prediction.csv generated on attempt {} (run_ok)', cur_task_id, attempt)
-                if repair_budget is not None:
-                    from tools_v2.repair_controller import run_bounded_repair_loop
-
-                    attempt_messages = (
-                        list(result.all_messages()) if hasattr(result, 'all_messages') else list(attempt_msgs_list)
-                    )
-                    repair_budget.requests_used = solver_requests_used
-
-                    async def _targeted_repair(plan: dict, round_idx: int) -> dict:
-                        nonlocal attempt_messages, final_msgs_for_stats, solver_requests_used, repair_requests_used, budget_stop_reason
-                        action = plan['action']
-                        if action == 'reproject' and 'projection' in quality_features and task_contract is not None:
-                            import pandas as _pd
-                            from tools_v2.output_finalize import finalize_prediction
-                            df_cur = _pd.read_csv(prediction_file, dtype=str, keep_default_na=False)
-                            df_proj, proj_rep = finalize_prediction(df_cur, task_contract, enabled=True)
-                            if proj_rep.get('applied') and df_proj is not None:
-                                df_proj.to_csv(prediction_file, index=False)
-                                return {'requests_used': 0, 'evidence_changed': True}
-                        rem_limit = repair_budget.remaining_requests()
-                        rem_stage_now = stage_budget.remaining()
-                        rem_wall_now = repair_budget.remaining_wall_seconds()
-                        if rem_limit is not None and rem_limit <= 0:
-                            budget_stop_reason = 'task_request_budget_exhausted'
-                            return {'requests_used': 0, 'new_evidence': False}
-                        if rem_stage_now is not None and rem_stage_now <= 0:
-                            budget_stop_reason = 'stage_request_budget_exhausted'
-                            return {'requests_used': 0, 'cancelled': True}
-                        if rem_wall_now is not None and rem_wall_now <= 0.0:
-                            budget_stop_reason = 'wall_clock_exhausted'
-                            return {'timed_out': True, 'requests_used': 0}
-
-                        caps = [solver_req_cap]
-                        if rem_limit is not None:
-                            caps.append(rem_limit)
-                        if rem_stage_now is not None:
-                            caps.append(rem_stage_now)
-                        req_cap = max(1, min(caps))
-                        msg = (
-                            f"[定向修正第 {round_idx} 轮 / action={action}] 检测到业务契约硬冲突: "
-                            + "; ".join(c.get('message', '') for c in plan['hard_checks'])
-                            + "。请仅针对上述冲突做最小局部修改并重新运行 run_solver。"
-                        )
-                        prev_len = len(attempt_messages)
-                        rep_res = None
-                        rep_timed_out = False
-                        rep_stage_exhausted = False
-                        with capture_run_messages() as rep_captured, model_http.model_stage("repair"):
-                            try:
-                                rep_coro = agent.run(
-                                    msg,
-                                    instructions=agent_instruction,
-                                    deps=deps,
-                                    message_history=attempt_messages,
-                                    usage_limits=UsageLimits(request_limit=req_cap),
-                                )
-                                rep_res = (
-                                    await asyncio.wait_for(rep_coro, timeout=rem_wall_now)
-                                    if rem_wall_now is not None
-                                    else await rep_coro
-                                )
-                            except asyncio.TimeoutError:
-                                rep_timed_out = True
-                                budget_stop_reason = 'wall_clock_exhausted'
-                            except model_http.BudgetExhaustedError:
-                                rep_stage_exhausted = True
-                                budget_stop_reason = 'stage_request_budget_exhausted'
-                            finally:
-                                if rep_res is not None and hasattr(rep_res, 'new_messages'):
-                                    new_msgs = list(rep_res.new_messages())
-                                    attempt_messages = list(rep_res.all_messages()) if hasattr(rep_res, 'all_messages') else (list(attempt_messages) + new_msgs)
-                                elif rep_res is not None and hasattr(rep_res, 'all_messages'):
-                                    full_msgs = list(rep_res.all_messages())
-                                    new_msgs = full_msgs[prev_len:]
-                                    attempt_messages = full_msgs
-                                elif rep_captured:
-                                    cap_list = list(rep_captured)
-                                    if len(cap_list) >= prev_len and cap_list[:prev_len] == attempt_messages:
-                                        new_msgs = cap_list[prev_len:]
-                                    else:
-                                        new_msgs = cap_list
-                                    attempt_messages = list(attempt_messages) + new_msgs
-                                else:
-                                    new_msgs = []
-                                final_msgs_for_stats = attempt_messages
-                                if new_msgs:
-                                    save_history(attempt_messages, task_log_dir / f'solver_allmsg.ok.attempt{attempt}.json')
-                                    delta_stats = aggregate_run_stats(new_msgs)
-                                    _accumulate_run_stats(cumulative_solver_stats, delta_stats)
-                                    d_reqs = int(delta_stats.get('requests', 0) or 0)
-                                    solver_requests_used += d_reqs
-                                    repair_requests_used += d_reqs
-                                else:
-                                    d_reqs = 0
-                        if rep_timed_out:
-                            return {'timed_out': True, 'requests_used': d_reqs}
-                        if rep_stage_exhausted:
-                            return {'cancelled': True, 'requests_used': d_reqs}
-                        return {'requests_used': d_reqs}
-
-                    try:
-                        rep_summary = await run_bounded_repair_loop(
-                            task_id=cur_task_id,
-                            attempt=attempt,
-                            prediction_file=prediction_file,
-                            log_dir=task_log_dir,
-                            contract=task_contract,
-                            budget=repair_budget,
-                            repair_executor=_targeted_repair,
-                            stats_provider=_live_stats_provider if 'logic' in quality_features else None,
-                            extra_checks_provider=lambda: _live_extra_checks_provider(prediction_file, 'sql_solver'),
-                            companion_paths=[scaffold_path, task_work_dir / '.projection_provenance.json'],
-                            enabled_features=quality_features,
-                        )
-                        repair_stop_reason = rep_summary.get('stop_reason', '') or ''
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as e:  # noqa: BLE001
-                        logger.warning('task {} repair loop failed (preserving valid prediction): {}', cur_task_id, e)
-                        repair_stop_reason = f'repair_error:{type(e).__name__}'
                 break
             elif attempt < MAX_ATTEMPTS:
                 logger.warning(
@@ -1188,10 +942,15 @@ async def process_one_task(
                 except Exception as e:
                     logger.warning('task {} fallback solver.py failed: {}', cur_task_id, e)
 
-        cur_solver_final = _read_solver_text()
         is_vid_direct_final = bool(
-            video_evidence_bundle is not None
-            and (('result = None' in cur_solver_final) or ('run_sql(' not in cur_solver_final))
+            video_result is not None
+            and getattr(video_result, 'has_video', False)
+            and getattr(video_result, 'has_displayed_answer', False)
+            and getattr(video_result, 'decision', None) in ('ADOPT', 'ADOPT_AND_VERIFY')
+            and not getattr(video_result, 'error', None)
+            and scaffold_path and scaffold_path.is_file()
+            and solver_sha256_before and file_digest(scaffold_path) == solver_sha256_before
+            and not (lite_progress and lite_progress.execution_hashes)
         )
         commit_result = commit_task_prediction(
             task_id=cur_task_id,
@@ -1202,11 +961,9 @@ async def process_one_task(
             solver_path=scaffold_path,
             solver_mtime_before=solver_mtime_before,
             solver_sha256_before=solver_sha256_before,
-            contract=task_contract,
             quality_features=quality_features,
-            stats_provider=_live_stats_provider if 'logic' in quality_features else None,
-            extra_checks_provider=_live_extra_checks_provider if quality_features else None,
             video_direct_write=is_vid_direct_final,
+            execution_hashes=lite_progress.execution_hashes if lite_progress else None,
         )
 
         logger.info('task {} completed, logs saved to {}, output saved to {}',
@@ -1220,22 +977,20 @@ async def process_one_task(
         aux_http = int(task_http.get('auxiliary_http_attempts', 0) or 0)
         http_retries = int(task_http.get('http_retries', 0) or 0)
         total_http = int(task_http.get('http_attempts', 0) or 0)
-        effective_stop_reason = budget_stop_reason or (repair_stop_reason if repair_stop_reason not in ('', 'no_hard_conflict') else None)
 
         task_stats = dict(cumulative_solver_stats)
         task_stats.update({
             'task_id': cur_task_id,
-            'solver_requests': max(0, cumulative_solver_stats['requests'] - repair_requests_used),
-            'repair_requests': repair_requests_used,
+            'solver_requests': cumulative_solver_stats['requests'],
+            'repair_requests': 0,
             'auxiliary_requests': aux_http,
             'solver_http_attempts': task_http.get('solver_http_attempts', 0),
             'repair_http_attempts': task_http.get('repair_http_attempts', 0),
             'http_retries': http_retries,
             'total_http_attempts': total_http,
             'budget_stop_reason': budget_stop_reason,
-            'repair_stop_reason': repair_stop_reason,
             'model_stop_reason': model_stop_reason,
-            'stop_reason': model_stop_reason or effective_stop_reason,
+            'stop_reason': model_stop_reason or budget_stop_reason or None,
             'budget_policy': {
                 'solver_request_limit': solver_req_cap,
                 'max_stage_requests': stage_budget.max_requests,
@@ -1243,9 +998,14 @@ async def process_one_task(
                 'repair_limit': int(quality_cfg['repair_limit']),
             },
             'success': commit_result['receipt_eligible'],
+            'solver_prompt': quality_cfg['solver_prompt'],
+            'solver_evidence': solver_evidence,
+            'join_diagnostics': quality_cfg['join_diagnostics'],
             'commit_result': commit_result,
             'timing': timer.summary(),
         })
+        if lite_progress is not None:
+            task_stats['convergence'] = lite_progress.summary()
         if not task_stats['requests'] and not commit_result.get('committed') and commit_result.get('validation_summary') is None and not task_stats['stop_reason']:
             return None
         return task_stats
@@ -1392,7 +1152,7 @@ async def main(only_tasks: list[str] | None = None,
             'cache_write_tokens': sum(s.get('cache_write_tokens', 0) for s in all_stats),
             'total_tokens': sum(s.get('total_tokens', 0) for s in all_stats),
             'requests': sum(s.get('requests', 0) for s in all_stats),
-            'token_scope': 'captured_solver_and_repair_messages',
+            'token_scope': 'captured_solver_messages',
             'solver_http_attempts': stage_snap['by_stage'].get('solver', 0),
             'repair_http_attempts': stage_snap['by_stage'].get('repair', 0),
             'solver_requests': sum(s.get('solver_requests', 0) for s in all_stats),

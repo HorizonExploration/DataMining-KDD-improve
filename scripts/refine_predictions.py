@@ -1,9 +1,7 @@
 """Offline deterministic prediction refinement and derived-provenance generation.
 
 Inputs are strictly read-only task context and completed verified predictions.
-Shares output-contract semantics from ``tools_v2.output_contract`` (one-way
-``scripts -> champion`` dependency) so online projection and offline refinement
-maintain a single semantic source of truth.
+Output contracts are local to the offline refinement stage.
 """
 from __future__ import annotations
 
@@ -33,8 +31,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'champion/src/data_agent_baseline'))
 from tools_v2.artifact_cache import atomic_json, digest_json, file_digest
 from tools_v2.run_state import read_verified_prediction
-from tools_v2.output_contract import (
+from output_contract import (
     OutputContract,
+    analyze_projection_helpers,
     column_semantic_role,
     extract_minimal_contract,
     normalize_column_token,
@@ -43,18 +42,47 @@ from tools_v2.output_contract import (
     requested_column_semantics,
 )
 
+SINGLE_STAGES = ('dates', 'evidence', 'projection')
 STAGES = ('dates', 'projection', 'evidence', 'vote', 'video')
-REFINEMENT_POLICY_VERSION = 'p10.1'
+REFINEMENT_POLICY_VERSION = 'p13'
 REFINEMENT_SCHEMA_VERSION = 3
 
+GENERIC_RULES: tuple[str, ...] = (
+    'dates:cn_numeral_to_iso',
+    'dates:midnight_normalized',
+    'projection:unique_record_id_to_scalar_count',
+    'projection:drop_unrequested_helpers',
+    'vote:majority_consensus',
+)
+FINANCE_DOMAIN_RULES: tuple[str, ...] = (
+    'projection:single_label_keep',
+    'evidence:doc_horizon_contradiction_filtered',
+    'evidence:unambiguous_secuabbr_map',
+    'source_check:nationality_exclude_unknown',
+    'source_check:row_aligned_secuabbr',
+    'source_check:registration_groups_cross_table',
+    'source_check:latest_period_recovered',
+    'video:slide_corroboration',
+)
+
+
+def classify_rule_category(reason: str) -> str:
+    """Distinguish generic cleaning rules from finance-domain or run-specific rules."""
+    prefix = str(reason or '').split(':', 2)
+    head = ':'.join(prefix[:2])
+    if head in GENERIC_RULES or prefix[0] == 'dates':
+        return 'generic'
+    if head in FINANCE_DOMAIN_RULES or prefix[0] in {'evidence', 'source_check', 'video'}:
+        return 'finance_domain'
+    return 'generic' if prefix[0] in {'projection', 'vote'} else 'finance_domain'
+
 _OFFLINE_REFINEMENT_FILES = (
+    'scripts/output_contract.py',
     'scripts/refine_predictions.py',
     'scripts/source_checks.py',
     'scripts/benchmark_replay.py',
 )
 _SHARED_DEPENDENCY_FILES = (
-    'champion/src/data_agent_baseline/tools_v2/output_contract.py',
-    'champion/src/data_agent_baseline/tools_v2/output_finalize.py',
     'champion/src/data_agent_baseline/tools_v2/artifact_cache.py',
     'champion/src/data_agent_baseline/tools_v2/run_state.py',
 )
@@ -64,32 +92,103 @@ def token(s: str) -> str:
     return normalize_column_token(s)
 
 
+_CN_DIGIT = {'零': 0, '〇': 0, '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
+
+
+def _parse_cn_uint_1_to_31(part: str) -> int | None:
+    s = part.strip()
+    if not s:
+        return None
+    if len(s) == 1:
+        if s == '十':
+            return 10
+        val = _CN_DIGIT.get(s)
+        return val if val and val >= 1 else None
+    if s == '二十':
+        return 20
+    if s == '三十':
+        return 30
+    if len(s) == 2 and s[0] == '十':
+        ones = _CN_DIGIT.get(s[1])
+        return (10 + ones) if ones and ones >= 1 else None
+    if len(s) == 3 and s[1] == '十' and s[0] in {'二', '三'}:
+        tens = _CN_DIGIT[s[0]] * 10
+        ones = _CN_DIGIT.get(s[2])
+        if ones and ones >= 1:
+            return tens + ones
+    return None
+
+
+def _parse_cn_numeral_date(value: str) -> str | None:
+    m = re.fullmatch(r'\s*([零〇一二三四五六七八九]{4})年([一二三四五六七八九十]{1,2})月([一二三四五六七八九十]{1,3})日\s*', value)
+    if not m:
+        return None
+    year = int(''.join(str(_CN_DIGIT[ch]) for ch in m.group(1)))
+    month = _parse_cn_uint_1_to_31(m.group(2))
+    day = _parse_cn_uint_1_to_31(m.group(3))
+    if month is None or day is None or not (1 <= month <= 12):
+        return None
+    try:
+        return date(year, month, day).isoformat()
+    except ValueError:
+        return None
+
+
+_VERBATIM_DATE_RE = re.compile(
+    r'原文|原样|原始格式|保持原格式|保持原文|as\s+shown|as\s+written|verbatim|exact\s+format',
+    re.I,
+)
+
+
 def dates_with_audit(q: str, table: list[list[str]]) -> tuple[list[list[str]], list[str], list[str]]:
-    """Use midnight timestamps for period-end fields unless a format is specified."""
+    """Normalize Chinese-numeral calendar dates and apply midnight timestamps for period-end fields."""
     if not table or not table[0]:
         return table, [], []
-    if re.search(r'yyyy|mm-dd|格式|format|date only', q, re.I):
-        return table, [], []
-    if not re.search(r'报告[日期]|截止日|end dates?|balance sheet|banking records', q, re.I):
-        return table, [], []
+    if _VERBATIM_DATE_RE.search(q or ''):
+        return table, [], ['dates:verbatim_format_preserved']
     result = [row.copy() for row in table]
-    changed_cols: list[str] = []
+    reasons: list[str] = []
+
+    cn_changed_cols: list[str] = []
     for i, col in enumerate(table[0]):
-        if not re.search(r'enddate|reportdate|reportingdate|截止日期|报告[日期]', token(col)):
+        if not re.search(r'enddate|reportdate|reportingdate|截止日期|报告[日期]|snapshotdate|tradedate', token(col)):
             continue
         col_changed = False
         for row in result[1:]:
-            if i < len(row) and re.fullmatch(r'\d{4}-\d{2}-\d{2}', row[i]):
-                try:
-                    date.fromisoformat(row[i])
-                except ValueError:
-                    continue
-                row[i] += ' 00:00:00'
-                col_changed = True
+            if i < len(row):
+                parsed = _parse_cn_numeral_date(row[i])
+                if parsed is not None and parsed != row[i]:
+                    row[i] = parsed
+                    col_changed = True
         if col_changed:
-            changed_cols.append(col)
-    if changed_cols:
-        return result, [f'dates:midnight_normalized:{",".join(changed_cols)}'], []
+            cn_changed_cols.append(col)
+    if cn_changed_cols:
+        reasons.append(f'dates:cn_numeral_to_iso:{",".join(cn_changed_cols)}')
+
+    if (
+        not re.search(r'yyyy|mm-dd|格式|format|date only', q, re.I)
+        and re.search(r'报告[日期]|截止日|end dates?|balance sheet|banking records', q, re.I)
+    ):
+        changed_cols: list[str] = []
+        for i, col in enumerate(table[0]):
+            if not re.search(r'enddate|reportdate|reportingdate|截止日期|报告[日期]', token(col)):
+                continue
+            col_changed = False
+            for row in result[1:]:
+                if i < len(row) and re.fullmatch(r'\d{4}-\d{2}-\d{2}', row[i]):
+                    try:
+                        date.fromisoformat(row[i])
+                    except ValueError:
+                        continue
+                    row[i] += ' 00:00:00'
+                    col_changed = True
+            if col_changed:
+                changed_cols.append(col)
+        if changed_cols:
+            reasons.append(f'dates:midnight_normalized:{",".join(changed_cols)}')
+
+    if reasons:
+        return result, reasons, []
     return table, [], []
 
 
@@ -116,8 +215,8 @@ def projection_with_audit(
     c = contract if contract is not None else extract_minimal_contract(q)
     req_roles = requested_column_semantics(q)
     multi = question_requests_multiple_outputs(q)
-    protected = protected_column_indices(q, table[0], c)
-    unknowns: list[str] = []
+    protected, drop_reasons, blocked_notes = analyze_projection_helpers(q, table[0], table[1:], c)
+    unknowns: list[str] = list(blocked_notes)
 
     # 1. Detail-to-scalar-count conversion: requires shared scalar_count contract AND strict unique non-empty record_id
     if (
@@ -135,18 +234,19 @@ def projection_with_audit(
         unknowns.append('projection:non_unique_or_empty_record_id_preserved')
 
     # 2. Single-label projection: ONLY when question does NOT request multiple outputs,
-    #    does NOT ask for codes/counts/extra attributes, and protects every explicitly requested column.
+    #    does NOT ask for codes/counts/IDs/extra attributes, and protects every explicitly requested column.
     labels = [
         (r'full term for', r'longtitle|fullterm'),
-        (r'most frequently performed procedures', r'procedurename|treatmentname|longtitle'),
+        (r'most frequently performed procedures', r'procedurename|treatmentname|longtitle|shorttitle'),
         (r'^list the companies with', r'chinameabbr|companyabbr|公司简称'),
-        (r'哪种.+均值最[大小]', r'.*typename|.*类型|.*方式'),
-        (r'列出基金简称[。！]?$|^which funds |^among funds.+which funds', r'secuabbr|tradeabbr|证券简称|基金简称'),
+        (r'哪种.+均值最[大小]', r'(?:.*typename|(?:.*(?:oper(?:at(?:e|ing|ion))?|fund_?oper|trade|busi(?:ness)?|service|pay(?:ment)?|delivery)_?mode)|.*类型|.*方式)'),
+        (r'列出基金简称[。！]?$|^which funds |^among funds.+which funds|(?:找|查|列|筛)(?:出|下|一下)?.{0,24}的基金[。！？]?$', r'secuabbr|tradeabbr|证券简称|基金简称'),
     ]
     if (
         not multi
         and len(protected) <= 1
         and 'code' not in req_roles
+        and 'id' not in req_roles
         and 'count' not in req_roles
         and not re.search(r'\b(include|along with|and their|how many|codes?|counts?|frequency)\b|列出.+及|同时|分别', q, re.I)
     ):
@@ -159,28 +259,32 @@ def projection_with_audit(
                 if protected and idx not in protected:
                     unknowns.append('projection:protected_column_blocked_single_label')
                     continue
+                # Collision guard: block single-label projection if remaining entity column collapses distinct key/name rows
+                key_cols = [
+                    j for j, tok in enumerate(h)
+                    if j != idx and tok in {'innercode', 'secucode', 'chiname', 'chinameabbr', 'companycode', 'fundcode'}
+                ]
+                if key_cols and table[1:]:
+                    seen_lbl: dict[str, tuple[str, ...]] = {}
+                    collision = False
+                    for r in table[1:]:
+                        lv = r[idx].strip() if idx < len(r) else ''
+                        kv = tuple(r[k].strip() if k < len(r) else '' for k in key_cols)
+                        if lv in seen_lbl and seen_lbl[lv] != kv:
+                            collision = True
+                            break
+                        seen_lbl[lv] = kv
+                    if collision:
+                        unknowns.append(f'projection:blocked_entity_or_composite_key_collision:{table[0][idx]}')
+                        continue
                 dropped = [table[0][i] for i in range(len(h)) if i != idx]
                 if dropped:
                     return select(table, [idx]), [f'projection:single_label_keep:{table[0][idx]}'], unknowns
 
-    # 3. Safe helper-column removal: NEVER drop any column in `protected`
-    drop_indices: set[int] = set()
-    if len(h) > 2 and not re.search(r'\bid\b|identifier|序号|编号|分组|几次|几笔|多少次|多少条', q, re.I):
-        for i, name in enumerate(h):
-            if name == 'recordid' and i not in protected:
-                drop_indices.add(i)
-    if re.search(r'最多|最少|most frequent', q, re.I) and 'count' not in req_roles:
-        for i, name in enumerate(h):
-            if i not in protected and re.search(r'cnt$|count$', name):
-                drop_indices.add(i)
-    if '基金' in q and 'secuabbr' in h and not multi and 'code' not in req_roles and 'short_name' not in req_roles:
-        for i, name in enumerate(h):
-            if i not in protected and name in {'secucode', 'chinameabbr'}:
-                drop_indices.add(i)
-
-    keep = [i for i in range(len(h)) if i not in drop_indices]
+    # 3. Positive-evidence helper removal: ONLY columns proven by analyze_projection_helpers
+    keep = [i for i in range(len(h)) if i not in drop_reasons]
     if keep and len(keep) < len(h):
-        dropped = [table[0][i] for i in range(len(h)) if i in drop_indices]
+        dropped = [table[0][i] for i in range(len(h)) if i in drop_reasons]
         return select(table, keep), [f'projection:drop_unrequested_helpers:{",".join(dropped)}'], unknowns
     return table, [], unknowns
 
@@ -196,17 +300,38 @@ def security_map(context: Path) -> dict[str, str]:
     def add(headers: list[str], rows: Any) -> None:
         names = list(map(token, headers))
         short = next((i for i, c in enumerate(names) if c in {'secuabbr', '证券简称', '基金简称'}), None)
+        code_indices = [i for i, c in enumerate(names) if c in {'secucode', '证券代码', '基金代码'}]
         keys = [i for i, c in enumerate(names) if c in {
             'secucode', '证券代码', '基金代码', 'chinameabbr', '基金中文简称', '中文名称缩写', 'chiname', '基金中文名称',
         }]
         if short is None or not keys:
             return
-        for row in rows:
+        rows_list = list(rows)
+        short_vals = [str(r[short]).strip() for r in rows_list if len(r) == len(names) and r[short]]
+        if not short_vals:
+            return
+        digit_short_ratio = sum(1 for v in short_vals if re.fullmatch(r'\d+', v)) / len(short_vals)
+        # Detect swapped code/short columns: either short values match code values, OR
+        # short is predominantly pure digits while the nominal code column contains non-code text.
+        if code_indices and digit_short_ratio > 0.5:
+            code_vals = [
+                str(r[ci]).strip()
+                for r in rows_list if len(r) == len(names)
+                for ci in code_indices if r[ci]
+            ]
+            code_non_code = sum(1 for cv in code_vals if not re.fullmatch(r'[A-Za-z0-9._-]+', cv))
+            if (code_vals and code_non_code * 2 >= len(code_vals)) or set(short_vals) <= set(code_vals):
+                return
+        for row in rows_list:
             if len(row) != len(names) or not row[short]:
+                continue
+            sv = str(row[short]).strip()
+            row_codes = {str(row[ci]).strip() for ci in code_indices if row[ci]}
+            if sv in row_codes:
                 continue
             for i in keys:
                 if row[i]:
-                    aliases[str(row[i]).strip()].add(str(row[short]).strip())
+                    aliases[str(row[i]).strip()].add(sv)
 
     csv_dir = Path(context) / 'csv'
     if csv_dir.is_dir():
@@ -288,15 +413,22 @@ def evidence_with_audit(
             reasons.append(f'evidence:doc_horizon_contradiction_filtered:{len(table) - 1}')
 
     req_roles = requested_column_semantics(q)
+    h = list(map(token, table[0]))
     if (
-        re.search(r'基金简称|fund abbreviation|which funds|^for the funds', q, re.I)
+        (
+            re.search(r'基金简称|fund abbreviation|which funds|^for the funds', q, re.I)
+            or (
+                '基金' in q
+                and any(col in h for col in ('chinameabbr', '基金中文简称'))
+                and not re.search(r'基金公司|基金管理人|基金经理|全称', q)
+            )
+        )
         and 'short_name' not in req_roles
         and 'full_name' not in req_roles
         and 'code' not in req_roles
         and not re.search(r'中文简称|full name|codes?|代码', q, re.I)
         and len(table) > 1
     ):
-        h = list(map(token, table[0]))
         keys = [
             h.index(col) for col in (
                 'securitycode', 'secucode', '证券代码', 'fundcode',
@@ -427,6 +559,84 @@ def read_prediction(run: Path, task: str, identity: str) -> list[list[str]] | No
     return read_verified_prediction(folder, identity).table
 
 
+def refine_table(folder: Path, original: list[list[str]], stages=SINGLE_STAGES):
+    """Run the same ordered, single-source rules for live previews and final submissions."""
+    q = json.loads((folder / 'task.json').read_text(encoding='utf-8'))['question']
+    contract = extract_minimal_contract(q)
+    table = [row.copy() for row in original]
+    changes: list[str] = []
+    change_reasons: list[str] = []
+    unknown_notes: list[str] = []
+    for stage_name in stages:
+        if stage_name == 'dates':
+            new_t, reasons, unknowns = dates_with_audit(q, table)
+        elif stage_name == 'evidence':
+            new_t, reasons, unknowns = evidence_with_audit(q, table, folder / 'context', contract=contract)
+        elif stage_name == 'projection':
+            new_t, reasons, unknowns = projection_with_audit(q, table, contract=contract)
+        else:
+            continue
+        if table != new_t:
+            changes.append(stage_name)
+        change_reasons.extend(reasons)
+        unknown_notes.extend(unknowns)
+        table = new_t
+    return table, changes, change_reasons, unknown_notes
+
+
+def write_prediction(path: Path, table: list[list[str]]) -> None:
+    with path.open('w', newline='', encoding='utf-8') as output:
+        csv.writer(output, lineterminator='\n').writerows(table)
+
+
+def final_policy(root: Path = ROOT) -> dict:
+    return refinement_identity(root, list(SINGLE_STAGES), [])
+
+
+def verify_final(run: Path, report: dict, manifest: dict, *, dest: Path | None = None) -> None:
+    """Reject stale scores when either the source or final CSV changes."""
+    if not manifest:
+        raise ValueError('缺少融合来源清单')
+    dest = dest or run / 'final'
+    replay = json.loads((dest / 'replay.json').read_text(encoding='utf-8'))
+    derived = replay['derived_identity']
+    policy = dict(derived, source_runs=[])
+    tasks = manifest['tasks']
+    identity = digest_json(manifest['identity'])
+    exit_code = int((run / 'exit-code.txt').read_text())
+    count = sum(bool(item) for item in replay['tasks'].values())
+    if (identity != manifest['identity_sha256'] or report['manifest_identity_sha256'] != identity
+            or report['score_basis'] != 'refine_single' or set(report['prediction_hashes']) != set(tasks)
+            or report['verified_count'] != count or set(replay['tasks']) != set(tasks)
+            or report['complete'] != (exit_code == 0 and count == len(tasks))
+            or report['evaluators'] != manifest['identity'].get('evaluators', report['evaluators'])
+            or report['predictions_sha256'] != digest_json(report['prediction_hashes'])
+            or report['derived_identity_sha256'] != digest_json(derived)
+            or report['derived_identity_sha256'] != replay['derived_identity_sha256']
+            or manifest.get('final_policy', policy) != policy
+            or len(derived['source_runs']) != 1 or derived['source_runs'][0]['identity_sha256'] != identity
+            or derived['source_runs'][0]['exit_code'] != exit_code):
+        raise ValueError('融合评分来源或策略不符')
+    hashes = {}
+    for tid in tasks:
+        item = replay['tasks'][tid] or {}
+        path = dest / 'predictions' / tid / 'prediction.csv'
+        checksum = file_digest(path) if path.is_file() else None
+        if checksum != report['prediction_hashes'][tid] or checksum != item.get('sha256'):
+            raise ValueError(f'融合预测有变动: {tid}')
+        original = run / 'predictions' / tid / 'prediction.csv'
+        if item:
+            verified = read_verified_prediction(original.parent, identity,
+                                                require_validation=derived['source_runs'][0]['validation_required'])
+            hashes[tid] = verified.sha256
+            if verified.sha256 != item['input_prediction_sha256']:
+                raise ValueError(f'原始预测有变动: {tid}')
+        else:
+            hashes[tid] = file_digest(original) if original.is_file() else None
+    if digest_json(hashes) != report['raw_predictions_sha256']:
+        raise ValueError('原始预测指纹不符')
+
+
 def generate(
     runs: list[Path],
     dest: Path,
@@ -478,8 +688,6 @@ def generate(
     audit: dict[str, Any] = {}
     for task in ids:
         folder = in_root / task
-        q = json.loads((folder / 'task.json').read_text(encoding='utf-8'))['question']
-        contract = extract_minimal_contract(q, task_id=task)
         candidates: list[tuple[str, list[list[str]], list[str]]] = []
         cand_meta: list[dict[str, Any]] = []
         for run, source_meta in zip(runs, source_run_records):
@@ -491,29 +699,12 @@ def generate(
                                                 require_validation=source_meta['validation_required'])
             table = verified.table
             source_hashes[run][task] = verified.sha256
-            orig_table = [row.copy() for row in table]
-            changes: list[str] = []
-            change_reasons: list[str] = []
-            unknown_notes: list[str] = []
-            for stage_name in stages:
-                if stage_name == 'dates':
-                    new_t, reasons, unknowns = dates_with_audit(q, table)
-                elif stage_name == 'evidence':
-                    new_t, reasons, unknowns = evidence_with_audit(q, table, folder / 'context', contract=contract)
-                elif stage_name == 'projection':
-                    new_t, reasons, unknowns = projection_with_audit(q, table, contract=contract)
-                else:
-                    continue
-                if table != new_t:
-                    changes.append(stage_name)
-                change_reasons.extend(reasons)
-                unknown_notes.extend(unknowns)
-                table = new_t
+            table, changes, change_reasons, unknown_notes = refine_table(folder, table, stages)
             candidates.append((run.name, table, changes))
             cand_meta.append({
                 'input_prediction_sha256': verified.sha256,
                 'validation_verified': 'validation.json' in verified.files,
-                'changed': table != orig_table,
+                'changed': table != verified.table,
                 'change_reasons': change_reasons,
                 'unknown_notes': unknown_notes,
             })
@@ -523,6 +714,7 @@ def generate(
         idx = vote(candidates, minimum) if 'vote' in stages else 0
         original = idx
         if 'video' in stages:
+            q = json.loads((folder / 'task.json').read_text(encoding='utf-8'))['question']
             idx = video_choice(q, candidates, runs, task, idx)
         source, table, changes = candidates[idx]
         meta = dict(cand_meta[idx])
@@ -536,8 +728,7 @@ def generate(
             meta['changed'] = True
         output = dest / 'predictions' / task / 'prediction.csv'
         output.parent.mkdir(parents=True)
-        with output.open('w', newline='', encoding='utf-8') as f:
-            csv.writer(f, lineterminator='\n').writerows(table)
+        write_prediction(output, table)
         out_sha = hashlib.sha256(output.read_bytes()).hexdigest()
         audit[task] = {
             'source': source,
@@ -547,6 +738,7 @@ def generate(
             'changed': bool(meta['changed']),
             'changes': changes,
             'change_reasons': meta['change_reasons'],
+            'rule_categories': sorted({classify_rule_category(r) for r in meta['change_reasons']}),
             'unknown_notes': meta['unknown_notes'],
             'eligible': len(candidates),
         }
