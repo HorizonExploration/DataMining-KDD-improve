@@ -346,7 +346,7 @@ async def run_video_result_async(
 
     Args:
         task_dir: task 根目录(含 context/ 与 workdir/_video_frames/)。
-        model: pydantic-ai 模型; None 时用 ``build_model_nothink()`` (线上同款 Qwen3.5)。
+        model: pydantic-ai 模型。None 时用 ``build_model()`` 获取推理模型。
         question / knowledge_md / schema_preview / video_parts: 缺省时从 task_dir 装配。
         log_path: 若提供, 落盘三步的原始输出 JSON, 便于审计。
 

@@ -45,3 +45,4 @@ P23-02,P23,P1,按首轮执行次数减少重求,P23-01,课程资料 KDD/P23/veri
 P23-03,P23,P1,小规模在线对照重新设计,P23-02,课程资料 KDD/P23/online-design.md,分层样本与门槛,先通过离线再启动,固定样本上界核查,已完成(不晋级),2027-01-01 docs/optimization/P23.md 未启动在线
 P24-01,P24,P1,验证查询对照采纳,P23-03,docs/optimization/HISTORY.md,三组小样本,有效对照改变错误决策并有得分增益,三题三组核查,停止,仅一次运行后窗口对照 无决策修复
 ALPHA-01,alpha,P0,统一版本与分工验收,P24-01,scripts/data_agent.py,版本控制流图及统计,保留60个选择及240份分支预测,双评分与离线回归,离线通过,results/alpha/offline60.csv 未进行新全量在线
+ALPHA-02,alpha,P0,恢复双模型角色路由,ALPHA-01,scripts/selection/online.py,角色配置及预检和阶段校验,max主推理与plus主执行且选答回放不变,三阶段预览和196项离线测试,离线通过,2027-01-01 docs/optimization/EXPERIMENT_LOG.md 未调用模型

@@ -40,7 +40,9 @@ cp -n .env.example .env
 chmod 600 .env
 ```
 
-在本机编辑 `.env` 填入 `MODEL_API_KEY`，不要将令牌写入 README、日志、命令历史或提交。默认模板为文本 plus、视频 max，四题并行、请求合计上限二。它们是不同层级的并发参数。
+在本机编辑 `.env` 填入 `MODEL_API_KEY`，不要将令牌写入 README、日志、命令历史或提交。默认四题并行，两个角色共享进程内的两个请求名额。
+
+alpha 统一入口固定 `roles`、`MODEL_REASONING_NAME=ecnu-max` 和 `MODEL_EXECUTION_NAME=ecnu-plus`。底层单轮脚本使用[配置模板](../.env.example)的 `auto`，在默认 ECNU 配置下也解析为 `roles`，自定义非 ECNU 模型仍按 `task` 运行。若旧 `.env` 写有 `KDD_MODEL_ROUTING=task`，单轮运行前可显式传入 `KDD_MODEL_ROUTING=roles` 并核对两个角色名。
 
 ## alpha 无计费预览
 
@@ -49,7 +51,7 @@ python scripts/data_agent.py --version
 python scripts/data_agent.py preview
 ~~~
 
-启动默认读取任务路由配置，文本题使用 ecnu-plus，视频题使用 ecnu-max。预览只校验配置和输入准备情况。在线预检由统一入口执行并保存在每次实验目录。回放依赖本机历史归档，完整说明见[团队指南](TEAM_GUIDE.md)。
+检查 `preview.reasoning_model` 为 `ecnu-max`，`preview.execution_model` 为 `ecnu-plus`。预览只校验配置和输入准备情况。在线预检由统一入口执行并保存在每次实验目录。回放依赖本机历史归档，完整说明见[团队指南](TEAM_GUIDE.md)。
 
 ## 无令牌的离线检查
 

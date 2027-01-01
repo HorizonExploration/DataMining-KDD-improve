@@ -40,9 +40,8 @@ SRC_LINE_COL = "__src_line"
 # ───────────────────── 模块级模型 (由调用方注入, 各 agent 直接取用) ─────────────────────
 # planner / section worker / transform 生成器分散在多个函数里, 早先靠层层透传 model 参数,
 # 嵌套很深. 改为 contextvar 注入: 调用方 (doc_prepare) 在跑流程前用 set_models() 注入一次,
-# 各 agent 函数直接 _model_nothink()/_model_think() 取用, 不再透传.
-#   MODEL_NOTHINK: planner / section worker 用 (主流程的 qwen nothink, 纯抽取不需思维链).
-#   MODEL_THINK:   Phase 5.5 transform 代码生成用 (推理任务, 建议 think 模型); 未注入时退回 nothink.
+# planner、section worker 和列转换生成器均取 _model_nothink() 执行模型。
+# model_think 保留在原接口和文档缓存身份中。
 #
 # **为什么用 contextvar 而非普通全局**: 主流程并发处理多个 task, 普通全局是进程内共享单例,
 # task A set 的模型会被并发的 task B set 冲掉, A 之后 await 读到的就是 B 的模型. ContextVar
@@ -56,7 +55,7 @@ _MODEL_THINK: contextvars.ContextVar = contextvars.ContextVar("fanout_model_thin
 
 
 def set_models(*, model_nothink: Any, model_think: Any = None) -> None:
-    """注入当前 task context 的模型. model_think 为 None 时 transform 生成退回 model_nothink.
+    """注入当前任务的模型。文档结构化各阶段统一使用 model_nothink。
 
     用 ContextVar.set, 只影响当前 asyncio Task 的 context 副本, 并发 task 间互不干扰.
     应在每个 task 自己的协程内 (跑 structurize_doc 之前) 调用一次.
@@ -1501,7 +1500,7 @@ async def _gen_transform_for_col(
         "请输出一个 python 代码块, 定义 transform(s)->str, 把上面每个原始值正确转成目标格式."
     )
 
-    agent = Agent(model=_model_nothink(), output_type=str, instructions=NORMALIZER_SYSTEM)  # todo  think
+    agent = Agent(model=_model_nothink(), output_type=str, instructions=NORMALIZER_SYSTEM)
     settings = OpenAIChatModelSettings(max_tokens=18192, temperature=0.4)  # todo param
     history: list = []  # pydantic-ai ModelMessage 列表, 跨轮累积对话上下文
 
@@ -1637,8 +1636,7 @@ async def generate_transforms(
     每列走 _gen_transform_for_col 的多轮迭代 (生成→实跑→反馈未覆盖/失败值→修订), 以应对
     doc 中同列存在多种格式、单轮生成覆盖不全的情况. 始终拿不到可用代码的列跳过, 下游保留原值.
 
-    模型: 用 contextvar 注入的 think 模型 (_model_think(); 写 transform 是推理任务: 单位换算/
-        日期映射/边界处理, 建议 think 模型, 与 planner/worker 的 nothink 解耦). 输出纯文本 python 块.
+    列转换代码由与 planner 和 worker 相同的执行模型生成，再用本地数据验证。
     """
     raw = plan.get("column_normalize")
     if not isinstance(raw, dict) or not raw:
@@ -1862,8 +1860,7 @@ async def structurize_doc(
 ) -> StructResult:
     """完整 fan-out 结构化: planner → 并发 section workers → 宽表.
 
-    模型经 contextvar 注入 (调用方先在本 task 协程内 set_models()): planner / section worker
-    用 nothink, Phase 5.5 transform 生成用 think. 不再逐层透传 model 参数, 且并发 task 间隔离.
+    调用方在当前协程内用 set_models() 注入模型。规划、分段抽取和列转换共享执行模型。
 
     参数:
         doc_path: 目标 .md 文件.
@@ -1933,7 +1930,6 @@ async def structurize_doc(
 
     # Phase 5.5: 针对每个 column_normalize 列的全量 distinct 原值生成 transform_py
     # (planner 只声明 target_format, 转换逻辑在此处看到真实全量数据后生成, 避免覆盖不全).
-    # 写 transform 是推理任务 → generate_transforms 内部用 contextvar 注入的 think 模型.
     transforms = await generate_transforms(plan, rows, cols, trace=trace)
     if transforms:
         logger.info("[fanout] doc={} generated transforms for cols={}", doc_path.name, list(transforms))

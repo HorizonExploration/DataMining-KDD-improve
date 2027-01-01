@@ -322,7 +322,7 @@ class QualityIdentityTests(unittest.TestCase):
         self.assertEqual(d_chk['column_fidelity'], 'apply')
         self.assertEqual(d_chk['source_recovery'], 'audit')
 
-    def test_default_p15_across_launch_preflight_and_resume(self):
+    def test_alpha_roles_across_launch_preflight_and_resume(self):
         import subprocess
         with tempfile.TemporaryDirectory() as td:
             env = {k: v for k, v in os.environ.items() if not k.startswith(('KDD_', 'MODEL_'))}
@@ -335,7 +335,8 @@ class QualityIdentityTests(unittest.TestCase):
                     result = subprocess.run([*command, '--dry-run'], cwd=ROOT, env=env,
                                             text=True, capture_output=True, check=True)
                     cfg = json.loads(result.stdout)
-                    for k, v in {'model_routing': 'task', 'model': 'ecnu-plus', 'video_model': 'ecnu-max',
+                    for k, v in {'model_routing': 'roles', 'model': 'ecnu-plus', 'video_model': 'ecnu-max',
+                                 'reasoning_model': 'ecnu-max', 'execution_model': 'ecnu-plus',
                                  'solver_prompt': 'p14', 'quality_mode': 'lite', 'join_diagnostics': False,
                                  'column_fidelity': 'off', 'source_recovery': 'off',
                                  'max_stage_requests': 5000, 'task_parallel': 4, 'request_concurrency': 2}.items():

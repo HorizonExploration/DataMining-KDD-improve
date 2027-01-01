@@ -33,26 +33,29 @@ class RunCliAndLiveProgressTests(unittest.TestCase):
             text=True,
         )
 
-    def test_p15_defaults_and_explicit_overrides(self):
+    def test_alpha_defaults_and_explicit_overrides(self):
         for preset in ([], ['--lite']):
             result = self._run_dry([*preset, '--all', '--refine', '--dry-run'])
             self.assertEqual(result.returncode, 0, result.stderr)
             config = json.loads(result.stdout)
             for key, value in {
-                'preset': 'lite', 'model_routing': 'task', 'model': 'ecnu-plus',
+                'preset': 'lite', 'model_routing': 'roles', 'model': 'ecnu-plus',
+                'reasoning_model': 'ecnu-max', 'execution_model': 'ecnu-plus',
                 'video_model': 'ecnu-max', 'solver_prompt': 'p14', 'join_diagnostics': False,
                 'solver_request_limit': 80, 'max_stage_requests': 5000, 'task_wall_seconds': '5400',
                 'task_parallel': 4, 'request_concurrency': 2, 'refine_case': 'single',
                 'with_finalize': False, 'solver_thinking': 'disabled', 'document_cache': 'readwrite',
             }.items():
                 self.assertEqual(config[key], value, key)
-        result = self._run_dry(['--lite', '--all', '--dry-run'], KDD_MODEL_ROUTING='roles',
+        result = self._run_dry(['--lite', '--all', '--dry-run'], KDD_MODEL_ROUTING='task',
                                KDD_MAX_STAGE_REQUESTS='0', KDD_SOLVER_PROMPT='champion', KDD_RUN_TIMEOUT='6h')
         self.assertEqual(result.returncode, 0, result.stderr)
         cfg = json.loads(result.stdout)
         self.assertEqual(cfg['run_timeout'], '6h')
         self.assertEqual((cfg['model_routing'], cfg['max_stage_requests'], cfg['solver_prompt']),
-                         ('roles', 0, 'champion'))
+                         ('task', 0, 'champion'))
+        self.assertIsNone(cfg['reasoning_model'])
+        self.assertIsNone(cfg['execution_model'])
 
     def test_full_refine_independent_of_solver_prompt(self):
         for prompt in ('p14', 'p17'):

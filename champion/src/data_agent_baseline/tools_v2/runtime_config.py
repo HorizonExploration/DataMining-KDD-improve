@@ -11,6 +11,10 @@ from dotenv import dotenv_values
 
 from tools_v2.quality_config import DATA_QUALITY_KEYS, DEFAULT_SOLVER_PROMPT, resolve_quality_settings
 
+ECNU_REASONING_MODEL = 'ecnu-max'
+ECNU_EXECUTION_MODEL = 'ecnu-plus'
+DEFAULT_ROUTING = 'auto'
+
 MANAGED_CONFIG_KEYS = (
     'MODEL_API_URL',
     'MODEL_NAME',
@@ -51,9 +55,9 @@ def fallback_defaults(root: Path) -> dict[str, str]:
         'MODEL_API_URL': 'https://chat.ecnu.edu.cn/open/api/v1',
         'MODEL_NAME': 'ecnu-plus',
         'MODEL_VIDEO_NAME': '',
-        'KDD_MODEL_ROUTING': 'task',
-        'MODEL_REASONING_NAME': 'ecnu-max',
-        'MODEL_EXECUTION_NAME': 'ecnu-plus',
+        'KDD_MODEL_ROUTING': DEFAULT_ROUTING,
+        'MODEL_REASONING_NAME': ECNU_REASONING_MODEL,
+        'MODEL_EXECUTION_NAME': ECNU_EXECUTION_MODEL,
         'MODEL_API_KEY': '',
         'ASR_BACKEND': 'local',
         'MAX_PARALLEL': '1',
@@ -83,7 +87,7 @@ def fallback_defaults(root: Path) -> dict[str, str]:
 
 def model_routing_config(env: Mapping[str, str]) -> dict[str, str]:
     """Resolve role routing once for launch, direct clients and experiment identity."""
-    mode = env.get('KDD_MODEL_ROUTING', 'task').strip()
+    mode = env.get('KDD_MODEL_ROUTING', DEFAULT_ROUTING).strip()
     if mode == 'auto':
         ecnu = (env.get('MODEL_API_PROFILE', 'openai') == 'openai'
                 and env.get('MODEL_NAME') in {'ecnu-plus', 'ecnu-max'}
@@ -93,8 +97,8 @@ def model_routing_config(env: Mapping[str, str]) -> dict[str, str]:
         return {'KDD_MODEL_ROUTING': 'task'}
     if mode != 'roles':
         raise ValueError('KDD_MODEL_ROUTING must be auto, roles or task')
-    reasoning = env.get('MODEL_REASONING_NAME', 'ecnu-max').strip()
-    execution = env.get('MODEL_EXECUTION_NAME', 'ecnu-plus').strip()
+    reasoning = env.get('MODEL_REASONING_NAME', ECNU_REASONING_MODEL).strip()
+    execution = env.get('MODEL_EXECUTION_NAME', ECNU_EXECUTION_MODEL).strip()
     if not reasoning or not execution:
         raise ValueError('roles requires MODEL_REASONING_NAME and MODEL_EXECUTION_NAME')
     if env.get('MODEL_API_PROFILE') == 'deepseek' and {reasoning, execution} & {'ecnu-max', 'ecnu-plus'}:

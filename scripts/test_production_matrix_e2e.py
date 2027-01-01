@@ -400,10 +400,12 @@ class ProductionMatrixE2ETests(unittest.IsolatedAsyncioTestCase):
                 'KDD_REPAIR_LIMIT': '0',
                 'KDD_RUN_IDENTITY': ident_sha,
             }),
-            patch.object(zz_agent_v2.general_tools, 'build_model', return_value=TestModel()),
-            patch.object(zz_agent_v2.general_tools, 'build_model_nothink', return_value=TestModel()),
-            patch.object(zz_agent_v2, 'build_solver_agent', return_value=_FakeAgent()),
-            patch.object(zz_agent_v2, 'run_table_relevance_async', _fake_trel),
+            patch.object(zz_agent_v2.general_tools, 'build_model', return_value=TestModel()) as reasoning,
+            patch.object(zz_agent_v2.general_tools, 'build_model_nothink', return_value=TestModel()) as execution,
+            patch.object(zz_agent_v2, 'build_solver_agent', return_value=_FakeAgent()) as solver,
+            patch.object(zz_agent_v2, 'run_doc_relevance_async', wraps=zz_agent_v2.run_doc_relevance_async) as docs,
+            patch.object(zz_agent_v2, 'prepare_doc_tables_async', wraps=zz_agent_v2.prepare_doc_tables_async) as prep,
+            patch.object(zz_agent_v2, 'run_table_relevance_async', side_effect=_fake_trel) as tables,
         ):
             stats = await zz_agent_v2.process_one_task(
                 Path(tid),
@@ -413,6 +415,12 @@ class ProductionMatrixE2ETests(unittest.IsolatedAsyncioTestCase):
                 temp_dir=temp_base,
                 logs_base_dir=logs_base,
             )
+        # Check the model objects handed to each stage by process_one_task.
+        self.assertIs(solver.call_args.kwargs['model'], reasoning.return_value)
+        self.assertIs(docs.await_args.kwargs['model'], execution.return_value)
+        self.assertIs(tables.await_args.kwargs['model'], execution.return_value)
+        self.assertIs(prep.await_args.kwargs['model_nothink'], execution.return_value)
+        self.assertIs(prep.await_args.kwargs['model_think'], reasoning.return_value)
         self.assertIsNotNone(stats)
         commit_res = stats.get('commit_result') or {}
         self.assertTrue(stats.get('success'))

@@ -1,4 +1,4 @@
-"""Offline checks for generic input-based model routing and video worker context."""
+"""Offline checks for role routing, task overrides and worker context."""
 import asyncio
 import json
 
@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'champion/src/data_agent_baseline'))
@@ -36,7 +36,7 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         prices.start()
         self.addCleanup(prices.stop)
 
-    async def test_default_task_requests_and_opt_in_roles(self):
+    async def test_default_role_requests_and_explicit_task_override(self):
         from pydantic_ai import Agent
         sent = []
 
@@ -57,7 +57,7 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
             with (patch.object(general_tools, '_build_http_client', return_value=client),
                   patch.dict(os.environ, MODEL_SOLVER_THINKING='disabled')):
-                for mode in (None, 'roles'):
+                for mode in (None, 'auto', 'roles', 'task'):
                     sent.clear()
                     if mode is None:
                         os.environ.pop('KDD_MODEL_ROUTING', None)
@@ -65,10 +65,20 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
                         os.environ['KDD_MODEL_ROUTING'] = mode
                     await asyncio.gather(call_pair('task_video'), call_pair('task_text'))
                     self.assertCountEqual(sent, [
-                        (task + suffix, task_model if mode is None else role_model, {'type': 'disabled'})
+                        (task + suffix, task_model if mode == 'task' else role_model, {'type': 'disabled'})
                         for task, task_model in [('task_text', 'ecnu-plus'), ('task_video', 'ecnu-max')]
                         for suffix, role_model in [('/solve', 'ecnu-max'), ('/extract', 'ecnu-plus')]
                     ])
+
+    async def test_document_column_transform_uses_execution_model(self):
+        from doc_tools import fanout_struct as fanout
+        worker, main = object(), object()
+        fanout.set_models(model_nothink=worker, model_think=main)
+        with patch.object(fanout, 'Agent') as agent:
+            agent.return_value.run = AsyncMock(return_value=SimpleNamespace(output='', all_messages=list))
+            await fanout._gen_transform_for_col('amount', 'decimal', '', ['1.0'], max_rounds=1)
+            self.assertIs(agent.call_args.kwargs['model'], worker)
+            agent.return_value.run.assert_awaited_once()
 
     async def test_task_policy_and_threaded_role_overrides(self):
         for task, expected in [('task_text', 'ecnu-plus'), ('task_video', 'ecnu-max')]:
@@ -89,7 +99,7 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         legacy = resolve_runtime_env(ROOT, {}, env_file=f)
         preview = build_config_preview(legacy, root=ROOT)
         self.assertEqual((preview['model_routing'], preview['model'], preview['video_model']),
-                         ('task', 'ecnu-plus', 'ecnu-max'))
+                         ('roles', 'ecnu-plus', 'ecnu-max'))
         self.assertEqual((preview['solver_prompt'], preview['quality_mode']), ('p14', 'lite'))
         self.assertEqual(model_routing_config({}), {'KDD_MODEL_ROUTING': 'task'})
         for opt_in in ('auto', 'roles'):
@@ -110,7 +120,7 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         f = Path(self.temp.name) / 'optional.env'
         cfg = resolve_runtime_env(ROOT, {}, env_file=f)
         self.assertEqual((cfg['KDD_MODEL_ROUTING'], cfg['MODEL_VIDEO_NAME'], cfg['KDD_SOLVER_PROMPT'],
-                          cfg['KDD_MAX_STAGE_REQUESTS']), ('task', 'ecnu-max', 'p14', '5000'))
+                          cfg['KDD_MAX_STAGE_REQUESTS']), ('roles', 'ecnu-max', 'p14', '5000'))
         self.assertEqual((cfg['MAX_PARALLEL'], cfg['MODEL_MAX_CONCURRENCY'], cfg['KDD_DOC_CACHE_MODE'],
                           cfg['MODEL_THINKING_FORMAT'], cfg['MODEL_SOLVER_THINKING']),
                          ('4', '2', 'readwrite', 'ecnu', 'disabled'))

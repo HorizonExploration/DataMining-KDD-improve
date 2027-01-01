@@ -23,6 +23,7 @@ from check_model import classify_response_model
 from consensus import plurality, signature
 from stream import choose
 from tools_v2.artifact_cache import atomic_json, file_digest
+from tools_v2.runtime_config import ECNU_EXECUTION_MODEL, ECNU_REASONING_MODEL
 
 # Sampling metadata only. The solver and selectors get no development labels.
 PILOT = ['task_127', 'task_140', 'task_196', 'task_259']
@@ -31,6 +32,12 @@ LIMITS = {'pilot': (99, '30m'), 'confirm': (340, '90m'), 'full': (4000, '24h')}
 URL = 'https://chat.ecnu.edu.cn/open/api/v1'
 VERSION = (ROOT / 'VERSION').read_text(encoding='utf-8').strip()
 ARMS = ('raw', 'single', 'plurality', 'joint')
+ROLE_ENV = dict(KDD_MODEL_ROUTING='roles', MODEL_REASONING_NAME=ECNU_REASONING_MODEL,
+                MODEL_EXECUTION_NAME=ECNU_EXECUTION_MODEL)
+# Video preprocessing mixes vision (max) with ASR prompts (plus).
+STAGE_MODELS = {'solver': ECNU_REASONING_MODEL, 'video_result': ECNU_REASONING_MODEL,
+                'doc_relevance': ECNU_EXECUTION_MODEL, 'doc_prepare': ECNU_EXECUTION_MODEL,
+                'table_relevance': ECNU_EXECUTION_MODEL}
 
 
 def require(condition, reason):
@@ -58,8 +65,9 @@ def code_hashes():
 def environment(stage):
     limit, timeout = LIMITS[stage]
     env = dict(os.environ, KDD_ENV_FILE=str(ROOT / '.env'), KDD_SOLVER_PROMPT='p14',
-               KDD_MODEL_ROUTING='task', KDD_JOIN_DIAGNOSTICS='0', KDD_QUALITY_FEATURES='lite',
-               MODEL_NAME='ecnu-plus', MODEL_VIDEO_NAME='ecnu-max', KDD_DOC_CACHE_MODE='readwrite',
+               **ROLE_ENV, KDD_JOIN_DIAGNOSTICS='0', KDD_QUALITY_FEATURES='lite',
+               MODEL_NAME=ECNU_EXECUTION_MODEL, MODEL_VIDEO_NAME=ECNU_REASONING_MODEL,
+               MODEL_API_PROFILE='openai', KDD_DOC_CACHE_MODE='readwrite',
                KDD_COLUMN_FIDELITY='off', KDD_SOURCE_RECOVERY='off', MAX_PARALLEL='4',
                MODEL_MAX_CONCURRENCY='2', KDD_SOLVER_REQUEST_LIMIT='80', KDD_TASK_WALL_SECONDS='5400',
                KDD_RUN_TIMEOUT=timeout, KDD_MAX_STAGE_REQUESTS=str(limit), PYTHONDONTWRITEBYTECODE='1')
@@ -70,8 +78,10 @@ def environment(stage):
 def preview(stage, tasks, env):
     cmd = ['bash', 'scripts/run_tasks.sh', '--lite', '--dry-run', ','.join(tasks)]
     result = json.loads(subprocess.check_output(cmd, cwd=ROOT, env=env))
-    expected = dict(tasks=tasks, api_url=URL, model='ecnu-plus', video_model='ecnu-max',
-                    model_routing='task', solver_prompt='p14', task_parallel=4, request_concurrency=2,
+    expected = dict(tasks=tasks, api_url=URL, profile='openai', model_routing='roles',
+                    reasoning_model=ECNU_REASONING_MODEL, execution_model=ECNU_EXECUTION_MODEL,
+                    model=ECNU_EXECUTION_MODEL, video_model=ECNU_REASONING_MODEL,
+                    solver_prompt='p14', task_parallel=4, request_concurrency=2,
                     quality_mode='lite', join_diagnostics=False, column_fidelity='off',
                     source_recovery='off', solver_request_limit=80, document_cache='readwrite',
                     max_stage_requests=LIMITS[stage][0], run_timeout=LIMITS[stage][1],
@@ -89,8 +99,10 @@ def preflight(out, env):
     print('preflight', report['admission_status'], report['total_requests_attempted'], flush=True)
     require(result.returncode == 0 and report['capability_status'] == report['admission_status'] == 'PASS'
             and report['total_requests_attempted'] == 4 and report['api_url'] == URL
-            and report['model_routing'] == 'task' and report['text_model'] == 'ecnu-plus'
-            and report['video_model'] == 'ecnu-max', 'preflight blocked')
+            and report.get('model_routing') == 'roles'
+            and report.get('reasoning_model') == report.get('video_model') == ECNU_REASONING_MODEL
+            and report.get('execution_model') == report.get('text_model') == ECNU_EXECUTION_MODEL,
+            'preflight blocked')
 
 
 def inspect_requests(path, *, final=False):
@@ -104,8 +116,11 @@ def inspect_requests(path, *, final=False):
                 break
             row = json.loads(line)
             model, status = row['requested_model'], row['status']
-            require(model in {'ecnu-plus','ecnu-max'} and row['host']=='chat.ecnu.edu.cn',
+            require(model in {ECNU_EXECUTION_MODEL, ECNU_REASONING_MODEL} and row['host']=='chat.ecnu.edu.cn',
                     'unexpected endpoint or model')
+            stage = row.get('stage')
+            if stage in STAGE_MODELS:
+                require(model == STAGE_MODELS[stage], f'unexpected role model for {stage}')
             require(status not in (401,403), 'authentication failed')
             streak[model] = streak.get(model, 0)+1 if 500 <= status < 600 else 0
             require(streak[model]<5, 'five consecutive server errors')
@@ -163,6 +178,8 @@ def validate_wave(run, tasks, limit):
     require((run/'exit-code.txt').read_text().strip()=='0', 'nonzero exit')
     require(manifest['tasks']==resume['pending_tasks']==tasks and not resume['reused_tasks']
             and resume['source_run'] is None, 'task coverage or reuse')
+    config = manifest['identity']['configuration']
+    require(all(config.get(k) == v for k, v in ROLE_ENV.items()), 'wave role configuration drift')
     usage = read(run/'temp/logs/token_summary.json')
     total = usage['total']
     require(not total['stop_reasons'] and not total['stage_budget']['exhausted']

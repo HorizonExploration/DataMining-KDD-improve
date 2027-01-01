@@ -332,9 +332,8 @@ async def prepare_doc_tables_async(
     参数:
         task_dir: task temp 目录 (已拷贝 raw 输入). 写产物用.
         log_dir: 该 task 的 logs 目录, 用于落 result/cache_key/summary.
-        model_nothink: pydantic-ai 兼容 model, 用于 planner / section worker (纯抽取, 传 nothink).
-        model_think: 可选, 专用于 Phase 5.5 生成 column_normalize 的 transform 代码 (推理任务,
-            建议传 think 模型). None 时 fanout 内部退回用 ``model_nothink``.
+        model_nothink: 文档规划、分段抽取和列转换代码生成所用的执行模型。
+        model_think: 可选推理模型，保留在上下文与缓存身份中。
         concurrency: 单 doc 内 section worker 并发上限.
         relevant_stems: 仅这些 stem 的 doc 会被结构化抽取; pdf reflow 不受此过滤.
             None 表示抽取全部 doc.
@@ -396,7 +395,7 @@ async def prepare_doc_tables_async(
         task_id, len(doc_files), [p.name for p in doc_files],
     )
 
-    # 注入模块级模型供 fanout 各 agent 直接取用 (planner/worker=nothink, transform=think).
+    # 按任务注入模型，隔离并发文档处理的上下文。
     set_models(model_nothink=model_nothink, model_think=model_think)
     # 输入、服务、两个模型、生成设置和处理代码共同约束缓存，避免跨 API 污染。
 

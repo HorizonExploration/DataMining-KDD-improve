@@ -104,7 +104,7 @@ KDD_ENV_FILE=.env.example bash scripts/run_tasks.sh --lite --dry-run --all
 
 ## 修改与复现实验
 
-- 模型配置使用本机 `.env` 或 `KDD_ENV_FILE`。默认模板按 `context/video/briefing.mp4` 的有无选择 `ecnu-max` 或 `ecnu-plus`。`MAX_PARALLEL` 控制任务调度，`MODEL_MAX_CONCURRENCY` 控制进程内模型请求预算。修改请求路径时维持同步与异步请求共享预算，以及视频线程继承任务模型的行为。
+- 模型配置使用本机 `.env` 或 `KDD_ENV_FILE`。alpha 固定双角色，`ecnu-max` 主推理与视觉，`ecnu-plus` 主执行。默认 ECNU 模板的 `auto` 解析为 `roles`，按题 `task` 仅供单轮对照。`MAX_PARALLEL` 控制任务调度，`MODEL_MAX_CONCURRENCY` 控制进程内模型请求预算。修改请求路径时维持同步与异步请求共享预算，以及视频线程按视觉和执行职责选模型的行为。
 - 文档缓存应保留输入内容、知识背景、模型、配置和处理代码等身份检查，只复用完整成功的抽取。续跑前核对 `run_manifest.json`、单题 `completion.json` 与 `prediction.csv` 哈希。通过现有续跑入口处理配置变化，保留原始运行和复用记录，避免手改身份或凭据。
 - 运行输入使用 `data/input60/` 的题目与上下文。gold 仅限独立只读看板和退出后双评分器使用，禁止进入 Solver、Refine 或任何运行决策。完成凭据验证产物与来源，正确性以评测结果为准。
 - 同时报课程列匹配分（`λ=0.1`，缺失预测计零）和 DataSpace 官方整表通过率。比较实验时固定题集、评分器、代码、模型、并发和缓存策略，并记录历史预测复用。共享 60 题实验的 78.9027 分、40/60 整题通过来自 33 份历史 plus 输出和 27 份 max 补跑。复核历史评分时使用归档副本，保留已提交的预测和评分。

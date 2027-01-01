@@ -24,7 +24,9 @@ class Pipeline(unittest.TestCase):
             (folder/'context').mkdir(parents=True)
             atomic_json(folder/'task.json',dict(question='List product and status.'))
             fingerprints[t]=agent.ref.input_fingerprint(folder)
-        self.ident=dict(inputs=fingerprints,configuration={'KDD_QUALITY_FEATURES':''})
+        self.ident=dict(inputs=fingerprints,configuration=dict(
+            KDD_QUALITY_FEATURES='', KDD_MODEL_ROUTING='roles',
+            MODEL_REASONING_NAME='ecnu-max', MODEL_EXECUTION_NAME='ecnu-plus'))
 
     def wave(self,n,tasks):
         self.calls.append(tasks)
@@ -48,9 +50,57 @@ class Pipeline(unittest.TestCase):
                    stage_budget=dict(exhausted=False,max_requests=99))
         atomic_json(logs/'token_summary.json',dict(total=total,
                     per_task=[dict(success=True,task_id=t) for t in tasks]))
-        event=dict(status=200,host='chat.ecnu.edu.cn',requested_model='ecnu-plus',response_model='qwen4')
+        event=dict(status=200,host='chat.ecnu.edu.cn',stage='solver',
+                   requested_model='ecnu-max',response_model='ecnu-max')
         (logs/'model_requests.jsonl').write_text((json.dumps(event)+'\n')*len(tasks))
         return d
+
+    def test_stages_pin_alpha_roles_despite_stale_environment(self):
+        stale = dict(KDD_MODEL_ROUTING='task', MODEL_REASONING_NAME='ecnu-plus',
+                     MODEL_EXECUTION_NAME='ecnu-max')
+        with patch.dict(agent.os.environ, stale):
+            for stage in ('pilot', 'confirm', 'full'):
+                env = agent.environment(stage)
+                self.assertEqual(env['KDD_MODEL_ROUTING'], 'roles')
+                self.assertEqual(env['MODEL_REASONING_NAME'], 'ecnu-max')
+                self.assertEqual(env['MODEL_EXECUTION_NAME'], 'ecnu-plus')
+
+    @patch('online.subprocess.run')
+    def test_preflight_requires_both_role_assignments(self, call):
+        report = dict(admission_status='PASS', capability_status='PASS', total_requests_attempted=4,
+                      api_url=agent.URL, model_routing='roles', text_model='ecnu-plus', video_model='ecnu-max',
+                      reasoning_model='ecnu-max', execution_model='ecnu-plus')
+        call.return_value.returncode = 0
+        call.return_value.stdout = json.dumps(report)
+        agent.preflight(self.out, {})
+        for change in (dict(model_routing='task'), dict(reasoning_model='ecnu-plus'),
+                       dict(execution_model='ecnu-max'), dict(text_model='ecnu-max')):
+            call.return_value.stdout = json.dumps({**report, **change})
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'preflight blocked'):
+                agent.preflight(self.out, {})
+
+    def test_manifest_must_match_roles_even_on_first_wave(self):
+        for n, (key, bad) in enumerate([('KDD_MODEL_ROUTING', 'task'), ('MODEL_REASONING_NAME', 'ecnu-plus'),
+                                        ('MODEL_EXECUTION_NAME', 'ecnu-max')], 1):
+            with patch.dict(self.ident['configuration'], {key: bad}):
+                d = self.wave(n, self.tasks)
+                with self.assertRaisesRegex(ValueError, 'role'):
+                    agent.validate_wave(d, self.tasks, 99)
+
+    def test_role_audit_allows_mixed_stages_and_rejects_swaps(self):
+        path = self.root / 'events'
+        for stage in ('solver', 'video_result', 'doc_relevance', 'table_relevance', 'doc_prepare', 'video_preprocess'):
+            for model in ('ecnu-plus', 'ecnu-max'):
+                event = dict(stage=stage, requested_model=model, response_model=model,
+                             status=200, host='chat.ecnu.edu.cn')
+                path.write_text(json.dumps(event) + '\n')
+                with self.subTest(stage=stage, model=model):
+                    if stage == 'video_preprocess' or (
+                            (stage in ('solver', 'video_result')) == (model == 'ecnu-max')):
+                        agent.inspect_requests(path, final=True)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'role'):
+                            agent.inspect_requests(path, final=True)
 
     def test_one_disagreement(self):
         result=agent.solve(self.out,self.tasks,self.wave,99,root=self.root)

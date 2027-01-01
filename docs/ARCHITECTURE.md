@@ -15,10 +15,22 @@
 | 本人 | [候选表示和距离](../scripts/selection/consensus.py)、[提前停止](../scripts/selection/stream.py)、[阶段调度](../scripts/selection/online.py) | 按行、列签名判断一致性，只为未决题申请第三份，冻结完整候选和选择依据 |
 | 共同 | [统一入口](../scripts/data_agent.py)、[凭据](../champion/src/data_agent_baseline/tools_v2/run_state.py)、[双评分封装](../scripts/evaluate_run.py) | 将单轮求解、精修与选择串起来，记录输入、执行程序和输出来源 |
 
+## 双模型角色路由
+
+[阶段调度](../scripts/selection/online.py)在每一波固定 `KDD_MODEL_ROUTING=roles`。[任务主循环](../champion/src/data_agent_baseline/zz_agent_v2.py)为同一道题构造推理和执行两个客户端，由[模型工厂](../champion/src/data_agent_baseline/tools_v2/general_tools.py)按调用职责选择模型。题目是否包含视频只影响需要处理的资料。
+
+| 职责 | 实际调用点 | 处理内容 |
+|---|---|---|
+| 主推理 `ecnu-max` | `build_model()`、`role='vision'` | Solver 制定方案、选择工具与修改查询。模型也处理图像版面与视频结果判定 |
+| 主执行 `ecnu-plus` | `build_model_nothink()`、`role='execution'` | 文档与表格相关性判断、分段抽取、列转换代码生成和语音识别提示生成 |
+| 本地工具 | `run_solver`、DuckDB、Refine、联合选答 | 运行生成的程序、精修和比较完整候选。精修与选答不增加模型请求 |
+
+[文档结构化](../champion/src/data_agent_baseline/doc_tools/fanout_struct.py)接收两个客户端，实际用 plus 规划、抽取和生成列转换程序。视频预处理同时涉及视觉识别与语音提示，可使用两个角色。两个角色共用并发与请求预算，求解器的 `MODEL_SOLVER_THINKING` 参数独立控制。每个正式阶段核对预览、预检报告和每波运行清单。请求日志中，`solver` 和 `video_result` 必须使用 max，`doc_relevance`、`doc_prepare` 和 `table_relevance` 必须使用 plus。视频预处理检查端点与模型范围。
+
 ## 一题的控制流
 
 1. **选择运行方式。** 预览只输出配置。在线阶段固定输入、源码和预算，预检通过后启动单轮求解。离线回放只读取三份已退出归档，不运行其中的 Solver。两条路径共用同一份精修与选答逻辑。
-2. **形成候选。** 按题路由，无视频使用 ecnu-plus，视频使用 ecnu-max。冠军流程处理文档、视频和结构化资料。Solver 在 DuckDB 中探查数据，通过受限工具修改并运行 solver.py。Lite 在循环中跟踪探查与执行进度。可恢复错误在预算内反馈。不可恢复的阶段失败不缩小评分分母。
+2. **形成候选。** 每波按相同角色分工求解。冠军流程处理文档、视频和结构化资料。Solver 在 DuckDB 中探查数据，通过受限工具修改并运行 solver.py。Lite 在循环中跟踪探查与执行进度。可恢复错误在预算内反馈。不可恢复的阶段失败不缩小评分分母。
 3. **核验与精修。** 检查运行身份、预测与完成凭据。按 dates → evidence → projection 精修单份表。中文数字日期、原样保留与辅助列保护属于同一阶段内的增强。图中分色是为了交代来源，没有第二套 Refine。额外 finalize 仅作独立消融。
 4. **追加或停止。** 第一份保留为单源基线，第二份返回后比较联合签名。相同则选择第一份。不同才取第三份，按总距离选择中心表。候选不齐时停止验收。不把缺失当成一致。
 5. **输出与验收。** 同一份已校验字节供计算签名和写出结果。最终保留原始 CSV 的前导零、重复行和行列顺序。单源、简单投票与联合分支同时冻结，默认输出为 joint。评分器才读取参考答案。历史投票加视频的强基线在独立归因实验中计算，不混入默认选答。

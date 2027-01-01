@@ -1,11 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1380" width="1200" height="1380" role="img" aria-labelledby="title desc">
 <title id="title">DataAgent alpha 控制流与贡献分工</title>
-<desc id="desc">自动调度单轮求解。每轮校验后按单源 Refine 精修。两份行列签名一致时提前停止，否则再求解一轮并选择中心表。冻结后双评分。</desc>
+<desc id="desc">按职责路由。ecnu-max 负责 Solver 主推理和视觉，ecnu-plus 负责相关性判断与抽取。每轮校验后按单源 Refine 精修。两份行列签名一致时提前停止，否则再求解一轮并选择中心表。冻结后双评分。</desc>
 <defs><marker id="arr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#496474"/></marker></defs>
 <rect width="1200" height="1380" rx="20" fill="#f6f9fb"/>
 <g font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif">
 <text x="42" y="49" font-size="35" text-anchor="start" fill="#133246" font-weight="700">DataAgent  /  alpha</text>
-<text x="42" y="84" font-size="19" text-anchor="start" fill="#496474" font-weight="400">控制流图  ·  在线按题求解与离线回放共用选答逻辑</text>
+<text x="42" y="84" font-size="19" text-anchor="start" fill="#496474" font-weight="400">控制流图  ·  在线双模型求解与离线回放共用选答逻辑</text>
 <rect x="615" y="36" width="17" height="17" rx="4" fill="#057360"/>
 <text x="639" y="52" font-size="18" text-anchor="start" fill="#057360" font-weight="700">本人主导</text>
 <rect x="755" y="36" width="17" height="17" rx="4" fill="#995009"/>
@@ -50,14 +50,14 @@
 <text x="570.0" y="209" font-size="21" text-anchor="middle" fill="#057360" font-weight="700">按需启动独立求解</text>
 <text x="570.0" y="236" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">冻结题单、配置与请求上限</text>
 <rect x="815" y="177" width="310" height="76" rx="13" fill="#fff1d9" stroke="#995009" stroke-width="1.8"/>
-<text x="970.0" y="209" font-size="21" text-anchor="middle" fill="#995009" font-weight="700">路由与任务调度</text>
-<text x="970.0" y="236" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">非视频 plus · 视频 max</text>
+<text x="970.0" y="209" font-size="21" text-anchor="middle" fill="#995009" font-weight="700">角色路由与任务调度</text>
+<text x="970.0" y="236" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">主推理 ecnu-max · 主执行 ecnu-plus</text>
 <rect x="815" y="310" width="310" height="76" rx="13" fill="#e7eefb" stroke="#315d9b" stroke-width="1.8"/>
 <text x="970.0" y="342" font-size="21" text-anchor="middle" fill="#315d9b" font-weight="700">多模态预处理</text>
-<text x="970.0" y="369" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">抽取文档、视频及表结构</text>
+<text x="970.0" y="369" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">plus 抽取与转换 · max 视觉识别</text>
 <rect x="415" y="310" width="310" height="76" rx="13" fill="#e7eefb" stroke="#315d9b" stroke-width="1.8"/>
 <text x="570.0" y="342" font-size="21" text-anchor="middle" fill="#315d9b" font-weight="700">Solver 工具循环</text>
-<text x="570.0" y="369" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">DuckDB 探查、编写与执行</text>
+<text x="570.0" y="369" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">max 推理 · 本地执行 Python / SQL</text>
 <rect x="55" y="310" width="270" height="76" rx="13" fill="#e1f5f1" stroke="#057360" stroke-width="1.8"/>
 <text x="190.0" y="342" font-size="21" text-anchor="middle" fill="#057360" font-weight="700">Lite 运行保护</text>
 <text x="190.0" y="369" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">预算、收敛和输出检查</text>

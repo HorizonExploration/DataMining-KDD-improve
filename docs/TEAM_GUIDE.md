@@ -21,6 +21,8 @@ KDD_ENV_FILE=.env.example bash scripts/test_offline.sh
 python scripts/quality_chain/test_chain.py
 ~~~
 
+在各阶段预览的 `preview` 中检查 `model_routing=roles`、`reasoning_model=ecnu-max`、`execution_model=ecnu-plus`。`model` 和 `video_model` 保留为兼容字段，分别对应执行与推理客户端。`check_model.py --dry-run` 只预览执行模型的文本工具往返和推理模型的多模态工具往返。在线预检合计最多 4 次请求。
+
 若历史归档放在默认位置，运行 <code>python scripts/data_agent.py demo</code>。自定义位置用下方命令，三个参数必须是互不重复、退出成功、无续跑复用且有完整凭据的 60 题原始运行目录。
 
 ~~~bash
@@ -55,5 +57,5 @@ python scripts/data_agent.py run --stage full --parent "$CONFIRM_DIR"
 ## 单轮排查与协作
 
 - [单轮运行与恢复](加速运行与断点续跑.md)用于排查单次求解。单轮 resume 不得代替多候选在线阶段。预览不证明服务可用。
-- [版本取舍](optimization/HISTORY.md)说明退役开关、保留的可选研究模块与适用范围。角色路由、查询提示与保真增强都不会由 alpha 默认启动。
+- [版本取舍](optimization/HISTORY.md)说明退役开关、保留的可选研究模块与适用范围。alpha 固定双模型角色路由。p17 证据提示、保真增强和额外 finalize 仍默认关闭。
 - 不提交密钥、原始输入、gold、权重、模型交互和新运行目录。对外引用[逐题统计](../results/alpha/offline60.csv)时标注离线回放和样本来源。
