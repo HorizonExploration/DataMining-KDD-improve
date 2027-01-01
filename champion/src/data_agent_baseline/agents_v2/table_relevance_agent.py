@@ -435,6 +435,9 @@ async def run_table_relevance_async(
     valid = set(judged_tables)
     n_rounds = max(1, int(vote_rounds))
 
+    from tools_v2.model_http import reserve_error
+    paused = asyncio.Event()
+
     async def _one_round(idx: int):
         try:
             run = await asyncio.wait_for(agent.run(user_input), timeout=timeout_s)
@@ -442,6 +445,8 @@ async def run_table_relevance_async(
         except asyncio.TimeoutError:
             return None, f"timeout>{timeout_s}s"
         except Exception as e:  # noqa: BLE001
+            if reserve_error(e) is not None:
+                paused.set()
             return None, f"{type(e).__name__}: {e}"
         verdicts = {v.table_name: v for v in out.verdicts if v.table_name in valid}
         return verdicts, run
@@ -452,7 +457,7 @@ async def run_table_relevance_async(
     last_error = ""
     max_batches = n_rounds + 2
     batches = 0
-    while len(ok_verdicts) < n_rounds and batches < max_batches:
+    while not paused.is_set() and len(ok_verdicts) < n_rounds and batches < max_batches:
         need = n_rounds - len(ok_verdicts)
         batches += 1
         rounds = await asyncio.gather(*[_one_round(i) for i in range(need)])

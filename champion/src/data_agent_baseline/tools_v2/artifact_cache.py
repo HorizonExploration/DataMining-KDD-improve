@@ -41,9 +41,9 @@ def document_identity(doc: Path, knowledge: Path | None, model, transform_model,
             package / 'tools_v2/general_tools.py', package / 'tools_v2/model_http.py',
             champion / 'uv.lock']
 
-    from tools_v2.quality_config import resolve_data_quality
+    from tools_v2.quality_config import document_settings, resolve_data_quality
     fidelity = resolve_data_quality()['column_fidelity']
-    code.extend([package / 'data_quality/columns.py', package / 'tools_v2/quality_config.py'])
+    code.extend([package / 'data_quality/columns.py', package / 'data_quality/percent.py', package / 'tools_v2/quality_config.py'])
 
     def model_identity(item):
         return {
@@ -55,7 +55,7 @@ def document_identity(doc: Path, knowledge: Path | None, model, transform_model,
 
     label = os.environ.get('MODEL_VERSION_LABEL') or 'unversioned@' + datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
     return {
-        'schema': 2, 'column_fidelity': fidelity, 'doc_name': doc.name, 'doc_sha256': file_digest(doc),
+        'schema': 2, **document_settings(), 'column_fidelity': fidelity, 'doc_name': doc.name, 'doc_sha256': file_digest(doc),
         'knowledge_sha256': file_digest(knowledge) if knowledge and knowledge.is_file() else None,
         'extract_model': model_identity(model),
         'transform_model': model_identity(transform_model or model),
@@ -67,9 +67,26 @@ def document_identity(doc: Path, knowledge: Path | None, model, transform_model,
     }
 
 
+def normalization_targets(plan, rows, columns):
+    """Same nonempty columns drive conversion, minimum cost and cache admission."""
+    raw = plan.get('column_normalize')
+    if not isinstance(raw, dict):
+        return
+    schema = set(columns)
+    for col, spec in raw.items():
+        if col == 'record_id' or col not in schema or not isinstance(spec, dict):
+            continue
+        target = spec.get('target_format')
+        if isinstance(target, str) and target.strip() and any(
+                row.get(col) not in (None, '', 'NULL') for row in rows):
+            yield col
+
+
 def complete_document(payload: dict) -> bool:
     """Partial extraction and failed normalization are never shared."""
     try:
+        if payload.get('normalization_deferred'):
+            return False
         stats = payload['stats']
         columns = payload['columns']
         rows = payload['rows']
@@ -83,7 +100,10 @@ def complete_document(payload: dict) -> bool:
             return False
         if any(not set(columns).issubset(row) for row in rows):
             return False
-        if any(item.get('failed', 0) for item in payload.get('normalize_stats', {}).values()):
+        conversions = payload.get('normalize_stats', {})
+        if any(c not in conversions for c in normalization_targets(payload.get('plan') or {}, rows, columns)):
+            return False
+        if any(item.get('failed', 0) for item in conversions.values()):
             return False
         return True
     except (KeyError, TypeError, AttributeError):

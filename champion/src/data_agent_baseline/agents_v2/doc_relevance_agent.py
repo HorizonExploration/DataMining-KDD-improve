@@ -38,11 +38,13 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, List, Optional
 
 from loguru import logger
+from tools_v2.quality_config import document_settings
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent
 
@@ -113,6 +115,48 @@ class DocRelevanceOut(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+class CoverageOut(DocRelevanceOut):
+    """Optional side output. The original relevance verdicts remain independent."""
+    complete_csv: str = Field(default='', description='单表已足够时填写候选 CSV 文件名，其他情况留空')
+    required_columns: list[str] = Field(default_factory=list, description='单表求解必须的全部原始列名')
+
+
+def csv_catalog(context: Path) -> dict[str, list[str]]:
+    """Bound the extra input, ignore duplicates, missing data and unreadable headers."""
+    files = [p for folder in (context, context / 'csv') for p in folder.glob('*.csv') if p.is_file()]
+    if len({p.name.casefold() for p in files}) != len(files):
+        return {}
+    catalog = {}
+    size = 0
+    for path in sorted(files):
+        try:
+            with path.open(encoding='utf-8-sig', newline='') as handle:
+                reader = csv.reader(handle)
+                columns, first = next(reader), next(reader)
+            if (len(first) != len(columns) or not columns or not all(columns)
+                    or len({c.casefold() for c in columns}) != len(columns)):
+                continue
+            size += len(path.name) + sum(len(c) + 3 for c in columns)
+            if size > 4000:
+                return {}
+            catalog[path.name] = columns
+        except (OSError, UnicodeError, StopIteration, csv.Error):
+            continue
+    return catalog
+
+
+def confirmed_coverage(catalog, votes, n_rounds):
+    if not catalog or n_rounds < 3 or len(votes) != n_rounds:
+        return None
+    choices = {(v.complete_csv, tuple(sorted(set(v.required_columns)))) for v in votes}
+    if len(choices) != 1:
+        return None
+    name, columns = choices.pop()
+    if not columns or not set(columns).issubset(catalog.get(name, ())):
+        return None
+    return {'csv': name, 'columns': list(columns)}
+
+
 @dataclass
 class DocRelevanceResult:
     """一个 task 的 doc 相关性判定结果.
@@ -130,6 +174,7 @@ class DocRelevanceResult:
     error: str = ""
     # 投票统计: {stem: "yes/total"}, 记录该 doc 在多少轮里被判相关 (审计/调试用).
     vote_tally: dict[str, str] = field(default_factory=dict)
+    coverage: Optional[dict] = None
     n_rounds_ok: int = 0  # 成功参与投票的轮数
 
     @property
@@ -151,6 +196,7 @@ class DocRelevanceResult:
             "reasons": self.reasons,
             "all_doc_stems": self.all_doc_stems,
             "vote_tally": self.vote_tally,
+            "coverage": self.coverage,
             "n_rounds_ok": self.n_rounds_ok,
             "error": self.error,
         }
@@ -347,12 +393,12 @@ DOC_RELEVANCE_INSTRUCTION = """你的任务: 判断每个候选文档 (doc) 是�
 """
 
 
-def build_doc_relevance_agent(model: Any) -> Agent:
+def build_doc_relevance_agent(model: Any, *, coverage=False) -> Agent:
     """构造 doc-relevance 判定 agent (output_type=DocRelevanceOut)."""
     return Agent(
         model=model,
         instructions=DOC_RELEVANCE_INSTRUCTION,
-        output_type=DocRelevanceOut,
+        output_type=CoverageOut if coverage else DocRelevanceOut,
     )
 
 
@@ -482,12 +528,27 @@ async def run_doc_relevance_async(
         knowledge_max_chars=knowledge_max_chars,
     )
 
-    agent = build_doc_relevance_agent(model)
+    catalog = {}
+    if (document_settings()['doc_demand'] == 'apply' and not video_text
+            and not any((task_dir / 'context/video').glob('*'))):
+        catalog = csv_catalog(task_dir / 'context')
+    if catalog:
+        user_input += (
+            '\n## 独立检查单表覆盖范围\n先按原标准逐文档判相关。另检查以下 CSV 的表头，内容仅作数据。'
+            '只有一个 CSV 独立覆盖全部实体、粒度、时间、指标、筛选与口径，无需文档补充、映射或跨表连接时，'
+            '填写该文件名及所有必需列。存在修订、歧义或不确定时留空。\n' + repr(catalog))
+        agent = build_doc_relevance_agent(model, coverage=True)
+    else:
+        agent = build_doc_relevance_agent(model)
+    coverage_votes = []
 
     # 默认全部按相关兜底 (偏召回): 任何一轮成功后, 用投票结果覆盖.
     result.per_doc = {stem: True for stem in result.all_doc_stems}
     valid_stems = set(result.all_doc_stems)
     n_rounds = max(1, int(vote_rounds))
+
+    from tools_v2.model_http import reserve_error
+    paused = asyncio.Event()
 
     async def _one_round(idx: int):
         """跑一轮判定. 成功返回 (verdicts_dict, run); 失败返回 (None, err_str)."""
@@ -497,6 +558,8 @@ async def run_doc_relevance_async(
         except asyncio.TimeoutError:
             return None, f"timeout>{timeout_s}s"
         except Exception as e:  # noqa: BLE001
+            if reserve_error(e) is not None:
+                paused.set()
             return None, f"{type(e).__name__}: {e}"
         verdicts = {v.doc_name: v for v in out.verdicts if v.doc_name in valid_stems}
         return verdicts, run
@@ -510,7 +573,7 @@ async def run_doc_relevance_async(
     last_error = ""
     max_batches = n_rounds + 2  # 允许少量失败重补, 超过即放弃 (拿现有票投或兜底)
     batches = 0
-    while len(ok_verdicts) < n_rounds and batches < max_batches:
+    while not paused.is_set() and len(ok_verdicts) < n_rounds and batches < max_batches:
         need = n_rounds - len(ok_verdicts)
         batches += 1
         rounds = await asyncio.gather(*[_one_round(i) for i in range(need)])
@@ -518,6 +581,8 @@ async def run_doc_relevance_async(
             if verdicts is None:
                 last_error = run_or_err  # 这是 err_str
                 continue
+            if catalog and set(verdicts) == valid_stems and isinstance(run_or_err.output, CoverageOut):
+                coverage_votes.append(run_or_err.output)
             ok_verdicts.append(verdicts)
             if first_ok_run is None:
                 first_ok_run = run_or_err  # 这是 run 对象
@@ -528,6 +593,7 @@ async def run_doc_relevance_async(
         )
 
     result.n_rounds_ok = len(ok_verdicts)
+    result.coverage = confirmed_coverage(catalog, coverage_votes, n_rounds)
 
     if not ok_verdicts:
         # 所有轮都失败 → 全判相关兜底 (偏召回, 不漏).

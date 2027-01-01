@@ -440,6 +440,7 @@ async def process_one_task(
         video_result = None
         doc_prep = None
         relevant_stems = None
+        csv_coverage = None
         relevant_table_names = None
         collapse_keys = None
         desc_str = ''
@@ -542,6 +543,7 @@ async def process_one_task(
                     ))
                 if rel.all_doc_stems:
                     relevant_stems = set(rel.relevant_docs)
+                    csv_coverage = getattr(rel, "coverage", None)
                     logger.info(
                         'doc_relevance ok: {}/{} doc 相关, 跳过 {}',
                         len(relevant_stems), len(rel.all_doc_stems), rel.skipped_docs,
@@ -563,6 +565,7 @@ async def process_one_task(
                         model_nothink=execution_model,
                         model_think=reasoning_model,
                         relevant_stems=relevant_stems,
+                        csv_coverage=csv_coverage,
                     ))
                 if doc_prep.db_path is not None:
                     logger.info(
@@ -867,7 +870,10 @@ async def process_one_task(
                     except_file.write_text(str(e))
                 except Exception as e:
                     from tools_v2.solver_progress import SolverConvergenceStop
-                    if isinstance(e, SolverConvergenceStop):
+                    if model_http.reserve_error(e) is not None:
+                        budget_stop_reason = 'solver_reserve_reached'
+                        logger.warning('task {} stopped to protect pending solvers', cur_task_id)
+                    elif isinstance(e, SolverConvergenceStop):
                         budget_stop_reason = e.reason
                         logger.warning('task {} attempt {} stopped on convergence guard: {}', cur_task_id, attempt, e)
                         except_file = task_log_dir / 'exception.txt'
@@ -1112,6 +1118,10 @@ async def main(only_tasks: list[str] | None = None,
         logger.info('only-tasks: 仅跑 {} 个 task: {}', len(kept), [p.name for p in kept])
         all_task_ids = kept
 
+    from tools_v2.quality_config import doc_budget_mode
+    if doc_budget_mode() != 'off':
+        stage_budget.protect_solvers([p.name for p in all_task_ids],
+                                     _read_pos_int_env('KDD_SOLVER_REQUEST_LIMIT', SOLVER_REQUEST_LIMIT))
     semaphore = asyncio.Semaphore(max_parallel)
     logger.info('max parallel tasks: {}', max_parallel)
 
@@ -1136,7 +1146,7 @@ async def main(only_tasks: list[str] | None = None,
 
     results: list[dict | None] = []
 
-    async def _wrap(coro):
+    async def _wrap(coro, task_id):
         try:
             result = await coro
             if result and result.get('success') and os.environ.get('KDD_RUN_IDENTITY'):
@@ -1156,9 +1166,10 @@ async def main(only_tasks: list[str] | None = None,
             logger.exception('unhandled task error: {}', e)
             return None
         finally:
+            stage_budget.finish_task(task_id)
             pbar.update(1)
 
-    results = await asyncio.gather(*[_wrap(c) for c in coros])
+    results = await asyncio.gather(*[_wrap(c, p.name) for c, p in zip(coros, all_task_ids, strict=True)])
     pbar.close()
 
     # ---- token 消耗汇总 ----

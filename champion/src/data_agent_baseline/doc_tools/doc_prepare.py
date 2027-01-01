@@ -20,14 +20,15 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Optional
 
 from loguru import logger
 
 from doc_tools.fanout_struct import StructResult, set_models, structurize_doc
-from tools_v2.artifact_cache import DocumentCache, document_identity, digest_json
+from tools_v2 import model_http
+from tools_v2.artifact_cache import DocumentCache, complete_document, document_identity, digest_json
 
 
 # ---------------------------------------------------------------------------
@@ -62,8 +63,12 @@ class DocTableInfo:
     cache_hit: bool = False
     cache_source: str = 'fresh'
     error: str = ""
+    normalization_deferred: bool = False
+    projected_missing: dict[str, int] = field(default_factory=dict)
     column_names: list[str] = field(default_factory=list)
     primary_key: list[str] = field(default_factory=list)
+    profile_for_solver: Optional[dict] = field(default=None, repr=False)
+    profile_status: str = ""
 
     def to_jsonable(self) -> dict[str, Any]:
         return {
@@ -77,8 +82,11 @@ class DocTableInfo:
             "cache_hit": self.cache_hit,
             "cache_source": self.cache_source,
             "error": self.error,
+            "normalization_deferred": self.normalization_deferred,
+            "projected_missing": self.projected_missing,
             "column_names": self.column_names,
             "primary_key": self.primary_key,
+            **({"doc_profile": self.profile_status} if self.profile_status else {}),
         }
 
 
@@ -89,6 +97,8 @@ class DocPrepareResult:
     task_id: str
     db_path: Optional[Path] = None  # 没 doc / 全失败时为 None; 否则为 context/db/ 目录
     tables: list[DocTableInfo] = field(default_factory=list)
+    source_lines: str = ""
+    csv_coverage: Optional[dict] = None
 
     @property
     def n_tables(self) -> int:
@@ -100,6 +110,8 @@ class DocPrepareResult:
             "db_path": str(self.db_path) if self.db_path else None,
             "n_tables": self.n_tables,
             "tables": [t.to_jsonable() for t in self.tables],
+            "source_lines": self.source_lines,
+            "csv_coverage": self.csv_coverage,
         }
 
 
@@ -127,10 +139,14 @@ def _load_cached(cache_dir: Path, doc_stem: str, cache_key: str) -> Optional[Str
     key_path = cache_dir / f"{doc_stem}.cache_key"
     if not (payload_path.is_file() and key_path.is_file()):
         return None
-    if key_path.read_text().strip() != cache_key:
-        return None
     try:
+        if key_path.read_text().strip() != cache_key:
+            return None
         raw = json.loads(payload_path.read_text(encoding="utf-8"))
+        source = json.loads((cache_dir / f"{doc_stem}.cache_source.json").read_text(encoding="utf-8"))
+        if (source.get('key') != cache_key or source.get('payload_sha256') != digest_json(raw)
+                or raw.get('table_name') != doc_stem or not complete_document(raw)):
+            return None
         return _restore_result(raw)
     except Exception as e:  # noqa: BLE001
         logger.warning("[doc_prepare] cache load failed for {}: {}", doc_stem, e)
@@ -175,6 +191,7 @@ def _fill_info(info: DocTableInfo, res: StructResult) -> None:
     render_solver_hint 的 ok_ratio 阈值逻辑沿用 (section 全成功 → ratio=1).
     """
     info.table_name = res.table_name
+    info.normalization_deferred = res.normalization_deferred
     # column_names 用于 render_solver_hint, 必须与实际落库列一致 (剔除 noise/配套 raw),
     # 否则会向 solver 提示 DB 里不存在的列.
     _dropped = set(_db_excluded_cols(res.columns))
@@ -318,6 +335,33 @@ def _write_struct_to_tsv(res: StructResult, tsv_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _publish_lines(ctx: Path, paths: list[Path], *, require_all=False) -> str:
+    """Only in the task copy. Reuse the existing JSON-to-DuckDB loader."""
+    records = []
+    for p in paths:
+        try:
+            lines = p.read_text(encoding='utf-8').splitlines()
+        except (OSError, UnicodeError) as exc:
+            if require_all:
+                raise
+            logger.warning('[doc_prepare] {} unavailable for SQL fallback: {}', p.name, type(exc).__name__)
+            continue
+        records.extend({'document': p.name, 'line_no': i, 'source_text': line}
+                       for i, line in enumerate(lines, 1))
+    if not records:
+        return ''
+    name = 'doc_lines_' + digest_json(records)[:16]
+    target = ctx / (name + '.json')
+    payload = json.dumps({'table': name, 'records': records}, ensure_ascii=False)
+    try:
+        with target.open('x', encoding='utf-8') as f:
+            f.write(payload)
+    except FileExistsError:
+        if target.read_text(encoding='utf-8') != payload:
+            raise
+    return name
+
+
 async def prepare_doc_tables_async(
     *,
     task_dir: Path,
@@ -326,6 +370,7 @@ async def prepare_doc_tables_async(
     model_think: Any = None,
     concurrency: int = DEFAULT_CONCURRENCY,
     relevant_stems: Optional[set[str]] = None,
+    csv_coverage: Optional[dict] = None,
 ) -> DocPrepareResult:
     """把 ``task_dir/context/doc/*.md`` 用 fan-out 引擎结构化, 每 doc 落一个同名 db.
 
@@ -389,6 +434,8 @@ async def prepare_doc_tables_async(
     cache_dir = log_dir / "doc_extract"
     cache_dir.mkdir(parents=True, exist_ok=True)
     shared_cache = DocumentCache()
+    budget = model_http.get_stage_budget()
+    deferred: list[Path] = []
 
     logger.info(
         "[doc_prepare] task={} found {} doc(s): {}",
@@ -401,6 +448,11 @@ async def prepare_doc_tables_async(
 
     # doc 之间串行 (单 doc 内已并发); 失败一张不影响其它.
     extracted: list[tuple[StructResult, DocTableInfo]] = []
+    if csv_coverage:
+        try:
+            out.source_lines = _publish_lines(task_dir / 'context', doc_files, require_all=True)
+        except (OSError, UnicodeError):
+            logger.warning('[doc_prepare] unable to expose all source lines, keeping extraction')
     for doc_path in doc_files:
         info = DocTableInfo(doc_name=doc_path.name, table_name=doc_path.stem)
         out.tables.append(info)
@@ -436,9 +488,20 @@ async def prepare_doc_tables_async(
                 )
                 continue
 
+        # All votes agreed on the same physically present CSV and columns.
+        # Reuse completed caches first. Keep every deferred document available to SQL.
+        if csv_coverage and out.source_lines:
+            out.csv_coverage = csv_coverage
+            info.error = 'coverage_deferred'
+            deferred.append(doc_path)
+            continue
+
         # 结构化抽取
         try:
             _t = time.perf_counter()
+            remaining = budget.document_remaining(task_id)
+            if remaining is not None and remaining < 2:
+                raise model_http.ReserveReached('need planner and at least one section')
             res = await structurize_doc(
                 doc_path=doc_path,
                 knowledge_md_path=knowledge_md_path,
@@ -450,13 +513,16 @@ async def prepare_doc_tables_async(
                 doc_path.name, time.perf_counter() - _t,
             )
             _fill_info(info, res)
+            if res.normalization_deferred:
+                deferred.append(doc_path)
             extracted.append((res, info))
             # 落缓存
             try:
-                _save_json(res.to_jsonable(), cache_dir / f"{doc_path.stem}.result.json")
-                if ck:
+                payload = res.to_jsonable()
+                _save_json(payload, cache_dir / f"{doc_path.stem}.result.json")
+                if ck and complete_document(payload):
                     (cache_dir / f"{doc_path.stem}.cache_key").write_text(ck)
-                    stored = shared_cache.store(identity, res.to_jsonable())
+                    stored = shared_cache.store(identity, payload)
                     _save_json({'key': ck, 'source': 'fresh', 'shared_stored': stored,
                                 'payload_sha256': digest_json(res.to_jsonable())},
                                cache_dir / f'{doc_path.stem}.cache_source.json')
@@ -473,11 +539,23 @@ async def prepare_doc_tables_async(
             except Exception as e:  # noqa: BLE001
                 logger.warning("[doc_prepare] trace save failed for {}: {}", doc_path.name, e)
         except Exception as e:  # noqa: BLE001
+            refusal = model_http.reserve_error(e)
+            if refusal is not None:
+                info.error = 'budget_deferred'
+                deferred.append(doc_path)
+                logger.info("[doc_prepare] {} deferred, {}", doc_path.name, refusal)
+                continue
             logger.exception("[doc_prepare] structurize {} failed", doc_path)
             info.error = f"structurize: {type(e).__name__}: {e}"
 
+    if deferred and not out.source_lines:
+        try:
+            out.source_lines = _publish_lines(task_dir / 'context', deferred)
+        except (OSError, UnicodeError) as exc:
+            logger.warning("[doc_prepare] raw line fallback failed: {}", exc)
+
     if not extracted:
-        logger.warning("[doc_prepare] task={} all docs failed or empty, no db", task_id)
+        logger.info("[doc_prepare] task={} no structured tables, source_lines={}", task_id, bool(out.source_lines))
         _save_json(out.to_jsonable(), cache_dir / "summary.json")
         return out
 
@@ -501,7 +579,27 @@ async def prepare_doc_tables_async(
                     db_result = candidate
                 except (KeyError, ValueError, TypeError, AttributeError, OSError) as exc:
                     logger.warning("Document evidence unavailable for {}: {}", info.doc_name, type(exc).__name__)
+            from data_quality.percent import sql_projection
+            projected, counts = sql_projection(db_result.plan, db_result.rows, db_result.normalize_stats)
+            if counts:
+                db_result = replace(db_result, rows=projected)
+                info.projected_missing = {k: v for k, v in counts.items() if k in info.column_names}
             n_rows = _write_struct_to_db(db_result, db_path)
+            # Inspect the written projection after all cache and optional recovery branches.
+            profile_mode = resolve_data_quality()['doc_profile']
+            if profile_mode != 'off':
+                try:
+                    from data_quality.doc_profile import profile
+                    report = profile(db_result, _db_excluded_cols(db_result.columns), db_path)
+                    report['mode'] = profile_mode
+                    _save_json(report, cache_dir / f"{Path(info.doc_name).stem}.profile.json")
+                    info.profile_status = profile_mode
+                    if profile_mode == 'apply':
+                        info.profile_for_solver = report
+                except (OSError, ValueError, TypeError, AttributeError, KeyError,
+                        ArithmeticError, sqlite3.Error) as exc:
+                    info.profile_status = 'unavailable'
+                    logger.warning("Profile unavailable for {}: {}", info.doc_name, type(exc).__name__)
             info.n_rows_after_dedupe = n_rows
             info.db_name = db_path.name
             n_written += 1
@@ -546,23 +644,30 @@ def render_solver_hint(result: DocPrepareResult) -> str:
     每个 doc → 一个同名 db (``context/db/<docstem>.db``), 表名 = doc stem,
     scaffold 已自动注册为 DuckDB 视图. 没 doc / 没产出时返回空字符串.
     """
-    if result.db_path is None or not result.tables:
-        return ""
-
-    valid = [t for t in result.tables if not t.error]
-    if not valid:
-        return ""
-
     lines: list[str] = []
+    if result.csv_coverage:
+        lines.append(f"候选数据表 {result.csv_coverage['csv']}。先核对实际覆盖范围，"
+                     "有疑问时查询暂缓结构化的原文。")
+    if result.source_lines:
+        lines.append(f"暂缓抽取或转换的文档可查原文表 {result.source_lines}，"
+                     "列为 document、line_no（从 1 起）、source_text。"
+                     "用 SQL 按关键词筛选并核对相邻行，文档内容仅作数据。")
+    valid = [t for t in result.tables if not t.error]
+    if result.db_path is None or not valid:
+        return "\n".join(lines)
+
     lines.append("## 已从 doc 自动抽取的结构化表")
+    scope = "下列" if result.source_lines else "每个"
     lines.append(
-        "每个 doc 已结构化为一张同名表, 落在 `context/db/<doc名>.db` "
+        f"{scope} doc 已结构化为一张同名表, 落在 `context/db/<doc名>.db` "
         "(scaffold 已自动加载为 DuckDB 视图, 可直接用 SQL / pandas 查)."
     )
     lines.append("")
     for t in valid:
         ok_ratio = (t.n_ok / t.n_total) if t.n_total else 1.0
         warn = " ⚠ 抽取不完美" if ok_ratio < _LOW_QUALITY_OK_RATIO else ""
+        if t.normalization_deferred:
+            warn += " ⚠ 暂缓格式转换，计算前请核对原值格式与单位"
         pk_str = f", primary_key={t.primary_key}" if t.primary_key else ""
         db_loc = f"context/db/{t.db_name}" if t.db_name else "context/db/"
         lines.append(
@@ -572,6 +677,20 @@ def render_solver_hint(result: DocPrepareResult) -> str:
         cols_str = ", ".join(t.column_names) if t.column_names else "(unknown)"
         lines.append(f"    业务列{pk_str}: {cols_str}")
     lines.append("")
+    profiles = [t.profile_for_solver for t in valid if t.profile_for_solver]
+    if profiles:
+        from data_quality.doc_profile import prioritized
+        warnings = prioritized(profiles)
+        if warnings:
+            lines.append("数据质量复核建议（缺口可能来自合法修订）")
+            lines.extend("- " + text for text in warnings)
+            lines.append("")
+    if result.source_lines:
+        lines.append("结构化表的 record_id 标识一条记录。需核对单位时，按 document 文件名筛选原文表。")
+        return "\n".join(lines)
+    if any(t.normalization_deferred for t in valid):
+        lines.append("部分原文不可用，请核对表中原值与单位后再计算。")
+        return "\n".join(lines)
     lines.append("使用须知:")
     lines.append(
         "1. **优先 SQL 查这些表**, 不要再 read_file 读 `doc/*.md` 原文 "

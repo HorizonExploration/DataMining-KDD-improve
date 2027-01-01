@@ -12,7 +12,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from tools_v2.artifact_cache import atomic_json, digest_json, file_digest
-from tools_v2.quality_config import DATA_QUALITY_KEYS, resolve_quality_settings
+from tools_v2.quality_config import DOC_OPTIONS, DATA_QUALITY_KEYS, resolve_quality_settings
 from tools_v2.runtime_config import model_routing_config
 
 
@@ -144,6 +144,7 @@ def run_identity(root: Path) -> dict:
     quality = resolve_quality_settings(os.environ)
     configuration = {k: os.environ.get(k, '') for k in keys}
     configuration.update(model_routing_config(os.environ))
+    configuration.update({key: quality[field] for key, (field, _) in DOC_OPTIONS.items()})
     configuration.update({key: quality[field] for key, field in DATA_QUALITY_KEYS.items()})
     configuration['KDD_QUALITY_FEATURES'] = quality['features_str']
     configuration['KDD_SOLVER_PROMPT'] = quality['solver_prompt']

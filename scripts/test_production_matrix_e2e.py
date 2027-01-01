@@ -175,6 +175,79 @@ class ProductionMatrixE2ETests(unittest.IsolatedAsyncioTestCase):
             'limits': captured_limits,
         }
 
+    async def test_low_budget_still_reaches_solver_with_raw_evidence(self):
+        from doc_tools import doc_prepare as prep
+        from tools_v2 import model_http
+        from unittest.mock import AsyncMock
+        tid, question = 't_budget', '列出实体代号'
+        folder = self._make_base_task(tid,question)/'context/doc'
+        folder.mkdir()
+        (folder/'readings.md').write_text('Additional reference\n00017\n')
+        budget = model_http.configure_stage_budget(99)
+        self.addCleanup(model_http.reset_stage_budget)
+        budget.protect_solvers([tid,'queued_a','queued_b','queued_c'],80)
+        for _ in range(65):
+            budget.consume_or_raise(stage='doc_prepare', task_id=tid)
+        def handler(directory, instructions, limits):
+            async def run(**kw):
+                instructions.append(kw['user_input'])
+                for _ in range(8):
+                    budget.consume_or_raise(stage='solver',task_id=tid)
+                _rewrite_solver_query(directory, 'result = run_sql("SELECT entity_id FROM entities")')
+                return 'done'
+            return run
+        relevance = SimpleNamespace(all_doc_stems=['readings'],relevant_docs=['readings'],skipped_docs=[])
+        with patch.object(prep,'structurize_doc') as expensive, patch.object(
+                zz_agent_v2,'run_doc_relevance_async',AsyncMock(return_value=relevance)):
+            result = await self._run_prod_task(tid=tid, question=question, quality_features='lite',
+                                               handler_factory=handler)
+        expensive.assert_not_called()
+        self.assertTrue(result['stats']['success'])
+        self.assertIn('doc_lines_',result['instructions'][0])
+        self.assertEqual(budget.total_http_attempts,73)
+        self.assertEqual(budget.document_remaining(tid),1)
+        self.assertFalse(budget.exhausted)
+
+    async def test_doc_profile_reaches_solver_without_rewriting_data(self):
+        from doc_tools import doc_prepare as prep
+        from unittest.mock import AsyncMock
+        extracted = prep.StructResult(
+            table_name='readings', primary_key=['record_id'],
+            columns=['record_id','load_raw','load_final'], n_sections=1, n_universe=2,
+            rows=[dict(record_id='01',load_raw='987.654321',load_final=''),
+                  dict(record_id='02',load_raw='2',load_final='3')])
+
+        def handler(directory, instructions, limits):
+            async def run(**kw):
+                instructions.append(kw['user_input'])
+                _rewrite_solver_query(directory, 'result = run_sql("SELECT record_id, load_final FROM readings ORDER BY record_id")')
+                return 'done'
+            return run
+
+        for mode in (None, 'audit', 'off'):
+            tid, question = f't_profile_{mode}', '列出修正列及记录号'
+            folder = self._make_base_task(tid, question)/'context/doc'
+            folder.mkdir()
+            (folder/'readings.md').write_text('Readings by record.')
+            relevance = SimpleNamespace(all_doc_stems=['readings'], relevant_docs=['readings'], skipped_docs=[])
+            with patch.dict(os.environ), patch.object(prep, 'structurize_doc', AsyncMock(return_value=extracted)), \
+                 patch.object(zz_agent_v2, 'run_doc_relevance_async', AsyncMock(return_value=relevance)):
+                os.environ.pop('KDD_DOC_PROFILE', None)
+                result = await self._run_prod_task(tid=tid, question=question, quality_features='lite',
+                    handler_factory=handler, extra_env={'KDD_DOC_PROFILE':mode} if mode else {})
+            self.assertTrue(result['stats']['success'])
+            self.assertEqual(len(result['instructions']), 1)
+            prompt = result['instructions'][0]
+            self.assertEqual('核查原文与统计分母' in prompt, mode is None)
+            self.assertNotIn('987.654321', prompt)
+            report = result['log_dir']/'doc_extract/readings.profile.json'
+            self.assertEqual(report.exists(), mode != 'off')
+            if mode != 'off':
+                self.assertEqual(json.loads(report.read_bytes())['mode'], mode or 'apply')
+            with (result['out_dir']/'prediction.csv').open(encoding='utf-8-sig') as fh:
+                import csv
+                self.assertEqual(list(csv.reader(fh))[1:], [['01',''],['02','3']])
+
     async def test_p17_evidence_gate(self):
         def handler(directory, instructions, limits):
             async def solve(**kw):

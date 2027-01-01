@@ -17,7 +17,7 @@ from dotenv import dotenv_values
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'champion/src/data_agent_baseline'))
 from tools_v2.artifact_cache import atomic_json, digest_json, file_digest
-from tools_v2.quality_config import DATA_QUALITY_KEYS, resolve_quality_settings
+from tools_v2.quality_config import DOC_OPTIONS, DATA_QUALITY_KEYS, resolve_quality_settings
 from tools_v2.run_state import run_identity, valid_csv
 from tools_v2.runtime_config import role_label, MANAGED_CONFIG_KEYS, build_config_preview, resolve_run_timeout, resolve_runtime_env
 
@@ -56,7 +56,7 @@ def import_equivalent_trial(trial, run, identity, fingerprint, reused, history):
     for key in ('KDD_MODEL_ROUTING', 'MODEL_REASONING_NAME', 'MODEL_EXECUTION_NAME',
                 'MODEL_API_PROFILE', 'MODEL_THINKING_FORMAT', 'MODEL_SOLVER_THINKING', 'ASR_BACKEND',
                 'KDD_QUALITY_FEATURES', 'KDD_REPAIR_LIMIT', 'KDD_QUALITY_POLICY_VERSION',
-                'KDD_SOLVER_PROMPT', 'KDD_JOIN_DIAGNOSTICS', *DATA_QUALITY_KEYS):
+                'KDD_SOLVER_PROMPT', 'KDD_JOIN_DIAGNOSTICS', *DOC_OPTIONS, *DATA_QUALITY_KEYS):
         if old['configuration'].get(key) != identity['configuration'].get(key):
             raise ValueError('Pilot inference or quality settings differ')
     for task in manifest['tasks']:

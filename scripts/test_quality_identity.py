@@ -42,9 +42,9 @@ class QualityIdentityTests(unittest.TestCase):
 
     def test_p20_modes_and_config_precedence(self):
         from tools_v2.runtime_config import resolve_runtime_env
-        off = {'column_fidelity': 'off', 'source_recovery': 'off'}
-        self.assertEqual(resolve_data_quality({}), off)
-        for key in ('KDD_COLUMN_FIDELITY', 'KDD_SOURCE_RECOVERY'):
+        defaults = {'column_fidelity': 'off', 'source_recovery': 'off', 'doc_profile': 'apply'}
+        self.assertEqual(resolve_data_quality({}), defaults)
+        for key in ('KDD_COLUMN_FIDELITY', 'KDD_SOURCE_RECOVERY', 'KDD_DOC_PROFILE'):
             for value in ('enabled', '1', 'audit,apply', ''):
                 with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
                     resolve_data_quality({key: value})
@@ -55,6 +55,7 @@ class QualityIdentityTests(unittest.TestCase):
                 env = resolve_runtime_env(root, {'KDD_COLUMN_FIDELITY': ' Off ', 'KDD_QUALITY_FEATURES': preset})
                 self.assertEqual(env['KDD_COLUMN_FIDELITY'], 'off')
                 self.assertEqual(env['KDD_SOURCE_RECOVERY'], 'audit')
+                self.assertEqual(env['KDD_DOC_PROFILE'], 'apply')
                 self.assertEqual(env['KDD_QUALITY_FEATURES'], preset)
 
     def test_p20_identity_and_resume_isolation(self):
@@ -286,6 +287,7 @@ class QualityIdentityTests(unittest.TestCase):
             KDD_JOIN_DIAGNOSTICS='1',
             KDD_COLUMN_FIDELITY='apply',
             KDD_SOURCE_RECOVERY='audit',
+            KDD_DOC_PROFILE='audit',
             KDD_ENV_FILE=str(ROOT / '.env.example'),
             MODEL_NAME='offline-test',
             KDD_DOC_CACHE_MODE='off',
@@ -311,7 +313,8 @@ class QualityIdentityTests(unittest.TestCase):
             'model', 'video_model', 'api_url', 'solver_thinking', 'profile',
             'nothink_format', 'task_parallel', 'request_concurrency',
             'document_cache', 'quality_features', 'repair_limit',
-            'solver_prompt', 'join_diagnostics', 'column_fidelity', 'source_recovery',
+            'solver_prompt', 'join_diagnostics', 'column_fidelity', 'source_recovery', 'doc_profile',
+            'doc_budget', 'local_percent', 'doc_window', 'doc_demand',
             'solver_request_limit', 'max_stage_requests',
         ):
             self.assertEqual(d_chk[k], d_run[k], f'mismatch on {k} between check_model & run_tasks')
@@ -321,6 +324,7 @@ class QualityIdentityTests(unittest.TestCase):
         self.assertIs(d_chk['join_diagnostics'], True)
         self.assertEqual(d_chk['column_fidelity'], 'apply')
         self.assertEqual(d_chk['source_recovery'], 'audit')
+        self.assertEqual(d_chk['doc_profile'], 'audit')
 
     def test_alpha_roles_across_launch_preflight_and_resume(self):
         import subprocess
@@ -338,7 +342,7 @@ class QualityIdentityTests(unittest.TestCase):
                     for k, v in {'model_routing': 'roles', 'model': 'ecnu-plus', 'video_model': 'ecnu-max',
                                  'reasoning_model': 'ecnu-max', 'execution_model': 'ecnu-plus',
                                  'solver_prompt': 'p14', 'quality_mode': 'lite', 'join_diagnostics': False,
-                                 'column_fidelity': 'off', 'source_recovery': 'off',
+                                 'column_fidelity': 'off', 'source_recovery': 'off', 'doc_profile': 'apply',
                                  'max_stage_requests': 5000, 'task_parallel': 4, 'request_concurrency': 2}.items():
                         self.assertEqual(cfg[k], v, k)
                     if command[1] != 'scripts/check_model.py':

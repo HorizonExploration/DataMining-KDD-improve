@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'champion/src/data_agent_baseline'))
-from tools_v2.quality_config import DATA_QUALITY_KEYS, resolve_data_quality
+from tools_v2.quality_config import DOC_OPTIONS, document_settings, DATA_QUALITY_KEYS, resolve_data_quality
 from tools_v2.run_state import read_verified_prediction
 from tools_v2.runtime_config import role_label
 
@@ -388,11 +388,25 @@ def _validate_manifest_complete(label: str, man: Any, public_set: set[str], eval
         # Accept retired prompts only when comparing historical runs.
         if cfg.get('KDD_SOLVER_PROMPT') not in ('champion', 'p13', 'p14', 'p17', 'p24_prompt', 'p24') or cfg.get('KDD_JOIN_DIAGNOSTICS') not in ('0', '1'):
             reasons.append(f'{label}_invalid_solver_settings')
-        # Legacy manifests predate these switches. New ones must contain both canonical modes.
+        # Legacy alpha has both P20 modes but predates the independent projection profile.
+        present = DOC_OPTIONS.keys() & cfg.keys()
+        if present == {'KDD_DOC_BUDGET'}:
+            # Historic budget-only pilots predate the other switches.
+            if cfg['KDD_DOC_BUDGET'] not in ('off', 'solver', 'guard'):
+                reasons.append(f'{label}_invalid_document_settings')
+        elif present:
+            try:
+                modes = document_settings(cfg)
+                if any(cfg.get(k) != modes[field] for k, (field, _) in DOC_OPTIONS.items()):
+                    reasons.append(f'{label}_incomplete_document_settings')
+            except (ValueError, AttributeError):
+                reasons.append(f'{label}_invalid_document_settings')
         if DATA_QUALITY_KEYS.keys() & cfg.keys():
             try:
                 modes = resolve_data_quality(cfg)
-                if any(cfg.get(key) != modes[field] for key, field in DATA_QUALITY_KEYS.items()):
+                required = {k: v for k, v in DATA_QUALITY_KEYS.items()
+                            if k != 'KDD_DOC_PROFILE' or k in cfg}
+                if any(cfg.get(key) != modes[field] for key, field in required.items()):
                     reasons.append(f'{label}_incomplete_data_quality_settings')
             except (AttributeError, ValueError):
                 reasons.append(f'{label}_invalid_data_quality_settings')
@@ -529,7 +543,7 @@ def _build_comparability(base_dir: Path, cand_dir: Path, base_eval: dict, cand_e
         b_cfg = b_id.get('configuration', {}) if isinstance(b_id.get('configuration'), dict) else {}
         c_cfg = c_id.get('configuration', {}) if isinstance(c_id.get('configuration'), dict) else {}
         quality_keys = {'KDD_QUALITY_FEATURES', 'KDD_REPAIR_LIMIT', 'KDD_SOLVER_PROMPT', 'KDD_JOIN_DIAGNOSTICS',
-                        *DATA_QUALITY_KEYS}
+                        *DOC_OPTIONS, *DATA_QUALITY_KEYS}
         for key in sorted(set(b_cfg) | set(c_cfg)):
             if b_cfg.get(key) != c_cfg.get(key):
                 diff = {'base': b_cfg.get(key), 'cand': c_cfg.get(key)}

@@ -25,8 +25,29 @@ class Pipeline(unittest.TestCase):
             atomic_json(folder/'task.json',dict(question='List product and status.'))
             fingerprints[t]=agent.ref.input_fingerprint(folder)
         self.ident=dict(inputs=fingerprints,configuration=dict(
-            KDD_QUALITY_FEATURES='', KDD_MODEL_ROUTING='roles',
+            KDD_QUALITY_FEATURES='', KDD_DOC_BUDGET='solver', KDD_LOCAL_PERCENT='apply',
+            KDD_DOC_WINDOW='off', KDD_DOC_DEMAND='off', KDD_MODEL_ROUTING='roles', KDD_DOC_PROFILE='apply',
+            KDD_COLUMN_FIDELITY='off', KDD_SOURCE_RECOVERY='off',
             MODEL_REASONING_NAME='ecnu-max', MODEL_EXECUTION_NAME='ecnu-plus'))
+
+    def test_document_budget_drift(self):
+        with patch.dict(agent.os.environ, KDD_DOC_BUDGET='off', KDD_LOCAL_PERCENT='off',
+                        KDD_DOC_WINDOW='apply', KDD_DOC_DEMAND='apply'):
+            for stage in ('pilot','confirm','full'):
+                settings = agent.document_settings(agent.environment(stage))
+                self.assertEqual(settings, dict(doc_budget='off',local_percent='off',
+                                                doc_window='apply',doc_demand='apply'))
+        with self.assertRaisesRegex(Exception, 'document budget'):
+            agent.validate_wave(self.wave(1,self.tasks),self.tasks,99,doc_options=settings)
+
+    def test_manifest_alone_cannot_prove_reservation(self):
+        d = self.wave(1,self.tasks)
+        path = d/'temp/logs/token_summary.json'
+        data = agent.read(path)
+        del data['total']['stage_budget']['solver_floor']
+        atomic_json(path,data)
+        with self.assertRaisesRegex(Exception, 'solver reservation missing'):
+            agent.validate_wave(d,self.tasks,99)
 
     def wave(self,n,tasks):
         self.calls.append(tasks)
@@ -47,7 +68,7 @@ class Pipeline(unittest.TestCase):
                                                        prediction_sha256=file_digest(p)))
         total=dict(total_http_attempts=len(tasks),solver_http_attempts=len(tasks),auxiliary_requests=0,
                    total_tokens=18,token_scope='test',http_retries=0,stop_reasons={},
-                   stage_budget=dict(exhausted=False,max_requests=99))
+                   stage_budget=dict(exhausted=False,max_requests=99,solver_floor=14))
         atomic_json(logs/'token_summary.json',dict(total=total,
                     per_task=[dict(success=True,task_id=t) for t in tasks]))
         event=dict(status=200,host='chat.ecnu.edu.cn',stage='solver',
@@ -64,6 +85,20 @@ class Pipeline(unittest.TestCase):
                 self.assertEqual(env['KDD_MODEL_ROUTING'], 'roles')
                 self.assertEqual(env['MODEL_REASONING_NAME'], 'ecnu-max')
                 self.assertEqual(env['MODEL_EXECUTION_NAME'], 'ecnu-plus')
+
+    def test_profile_is_fixed_across_waves(self):
+        for mode in ('apply', 'audit', 'off'):
+            with patch.dict(agent.os.environ, KDD_DOC_PROFILE=mode):
+                for stage in agent.LIMITS:
+                    env = agent.environment(stage)
+                    self.assertEqual(env['KDD_DOC_PROFILE'], mode)
+                    self.assertEqual(env['KDD_SOURCE_RECOVERY'], 'off')
+                    self.assertEqual(env['KDD_COLUMN_FIDELITY'], 'off')
+        d = self.wave(1, self.tasks)
+        with self.assertRaisesRegex(ValueError, 'document quality'):
+            agent.validate_wave(d, self.tasks, 99, doc_profile='audit')
+        self.ident['configuration']['KDD_DOC_PROFILE'] = 'audit'
+        agent.validate_wave(self.wave(2, self.tasks), self.tasks, 99, doc_profile='audit')
 
     @patch('online.subprocess.run')
     def test_preflight_requires_both_role_assignments(self, call):
@@ -115,7 +150,8 @@ class Pipeline(unittest.TestCase):
         from functools import partial
         self.out=self.root/'runs/alpha-pilot-test'
         self.out.mkdir(parents=True)
-        plan={'version':agent.VERSION,'stage':'pilot','tasks':self.tasks,'parent':None,'code':{},'inputs':{}}
+        plan={'version':agent.VERSION,'stage':'pilot','tasks':self.tasks,'parent':None,'code':{},'inputs':{},
+              'preview':{'doc_profile':'apply', **agent.document_settings({})}}
         atomic_json(self.out/'plan.json',plan)
         agent.solve(self.out,self.tasks,self.wave,99,root=self.root)
         bench=self.root/'bench'
@@ -143,6 +179,8 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(report['summary']['plurality']['passed'],1)
             self.assertTrue(report['passed'])
             agent.prior('confirm',self.out,{}, {})
+            with self.assertRaisesRegex(ValueError, 'document profile drift'):
+                agent.prior('confirm',self.out,{}, {},doc_profile='off')
             atomic_json(self.out/'joint/evaluation.json',{})
             with self.assertRaisesRegex(ValueError,'evaluation changed'):
                 agent.prior('confirm',self.out,{}, {})

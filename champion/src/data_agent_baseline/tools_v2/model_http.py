@@ -30,6 +30,33 @@ class BudgetExhaustedError(RuntimeError):
     """Raised when the process-wide stage HTTP request ceiling is exhausted."""
 
 
+class ReserveReached(RuntimeError):
+    """A local admission refusal. No transport attempted and no hard stop."""
+
+
+def reserve_error(exc: BaseException) -> ReserveReached | None:
+    """HTTP SDKs can wrap an admission refusal in a connection error."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, ReserveReached):
+            return exc
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+    return None
+
+
+_optional_doc = contextvars.ContextVar('optional_doc', default=False)
+
+
+@contextlib.contextmanager
+def optional_document(enabled: bool = True):
+    token = _optional_doc.set(enabled or _optional_doc.get())
+    try:
+        yield
+    finally:
+        _optional_doc.reset(token)
+
+
 class StageRequestBudget:
     """Thread- and asyncio-safe shared HTTP request budget across all tasks, retries, and model stages."""
 
@@ -43,6 +70,48 @@ class StageRequestBudget:
         self.by_stage: dict[str, int] = {}
         self.by_task: dict[str, dict[str, int]] = {}
         self.exhausted: bool = False
+        self._pending: set[str] | None = None
+        self.solver_floor = 0
+        self.optional_doc_limit: int | None = None
+        self._refused: dict[str, int] = {}
+
+    def protect_solvers(self, tasks, solver_cap: int) -> None:
+        """Register the entire pending wave before dispatch, including queued tasks."""
+        from tools_v2.solver_progress import solver_reserve
+        ids = set(tasks)
+        with self._lock:
+            if not ids or self.max_requests is None:
+                return
+            if self.total_http_attempts or self._pending is not None:
+                raise RuntimeError('register the wave once before its first request')
+            # validate_wave requires total < limit. Split a scarce per-task share
+            # between solver, optional document work, and other preprocessing.
+            share = (self.max_requests - 1) // len(ids)
+            target = min(solver_cap, solver_reserve(solver_cap))
+            self._pending = ids
+            self.solver_floor = min(target, max(1, share // 3), share)
+            if share // 3 < target:
+                self.optional_doc_limit = share // 3
+
+    def finish_task(self, task_id: str) -> None:
+        with self._lock:
+            if self._pending is not None:
+                self._pending.discard(task_id)
+
+    def _allowance(self, task_id: str, stage: str, optional: bool) -> int | None:
+        if self._pending is None:
+            return None
+        protected = sum(max(0, self.solver_floor - self.by_task.get(t, {}).get('solver', 0))
+                        for t in self._pending if stage != 'solver' or t != task_id)
+        free = self.max_requests - 1 - self.total_http_attempts - protected
+        if optional and stage == 'doc_prepare' and self.optional_doc_limit is not None:
+            used = self.by_task.get(task_id, {}).get('doc_prepare', 0)
+            free = min(free, self.optional_doc_limit - used)
+        return max(0, free)
+
+    def document_remaining(self, task_id: str) -> int | None:
+        with self._lock:
+            return self._allowance(task_id, 'doc_prepare', _optional_doc.get())
 
     def remaining(self) -> int | None:
         if self.max_requests is None:
@@ -57,6 +126,9 @@ class StageRequestBudget:
                 raise BudgetExhaustedError(
                     f'stage_request_budget_exhausted:{self.total_http_attempts}/{self.max_requests}'
                 )
+            if self._allowance(task_id, stage, _optional_doc.get()) == 0:
+                self._refused[stage] = self._refused.get(stage, 0) + 1
+                raise ReserveReached(f'reserved capacity reached for {stage}')
             self.total_http_attempts += 1
             if is_retry:
                 self.http_retries += 1
@@ -81,6 +153,9 @@ class StageRequestBudget:
                 'by_stage': dict(self.by_stage),
                 'exhausted': self.exhausted,
             }
+            if self._pending is not None:
+                base.update(solver_floor=self.solver_floor, optional_doc_limit=self.optional_doc_limit,
+                            refused_before_send=dict(self._refused))
             if task_id is not None:
                 t = dict(self.by_task.get(task_id) or {})
                 attempts = int(t.get('attempts', 0))

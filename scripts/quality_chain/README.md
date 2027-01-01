@@ -15,5 +15,6 @@
 
 - fidelity.py 可独立运行，参数为源 CSV、新 CSV、JSON 字段类型映射。支持 date、numeric、identifier、month、text。保留歧义列与未声明列。需列内格式一致。
 - lineage.py 复用 audit_query_transitions 验证归档，关联原值与修正值、批次转移及输出阶段。字段名命中只供筛选。recovery.py 对缺失的数值进行有证据与直接回填对照。已有非空结果不得变动。source_order.py 仅对照原文顺序，不识别问题指定的排序规则。evaluate_chain.py 在候选全部冻结后评分。
+- 历史 `--bench` 校验固定的 P20 源码指纹。复核该归档时使用当时的源码和 `KDD_DOC_PROFILE=off`，不更新旧指纹。当前主流程的文档核查使用[独立回放](../../docs/DOC_PROFILE.md)。
 - 另加 --bench 指向本机课程资料 P19 目录，需 air.zip、protocol.md 与相邻的保真验收目录。外部材料不随代码分发。详细实验报告、演示和指纹位于本机课程资料 KDD/P19/README.md、演示.html 和 final/summary.json。见 [实验记录](../../docs/optimization/EXPERIMENT_LOG.md)。
 - 已知 60 题的局部增益全部集中于第 58 题。直接回填也能同分，原文定位只能说明数值共现。保留原版默认配置，不将历史对照宣传成在线增益。停用该独立入口即可回退。

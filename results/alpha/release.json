@@ -1,0 +1,71 @@
+{
+  "product": "alpha",
+  "ref": "alpha-final",
+  "date": "2027-01-01",
+  "historical_submission": {
+    "ref": "alpha-submission-87.1388",
+    "commit": "839299a07b7401d5f7de31f05e655f99d62b497a",
+    "method": "single_vote_video_prefix",
+    "mode": "offline-historical-replay",
+    "course_100": 87.1388,
+    "official_pass": 49,
+    "tasks": 60,
+    "sha256": {
+      "DataAgent-alpha-final.zip": "4bc2f55da1bfeb0fbdea7eef8c1713cce8b629106add2ccb6a7a0183c96deb35",
+      "DataAgent-alpha.zip": "5a6341a214001dddd911041e6dd6cdafb5730ba52b7c26e4bcf96188f6c09424",
+      "alpha-predictions-60.zip": "8b1a2d9046b16ec5ee0024b65de854b304465aeea8d15153b99797d1f2c97260"
+    }
+  },
+  "online_pilot": {
+    "run": "alpha-pilot-bb0b81642230",
+    "configuration": {
+      "model_routing": "roles",
+      "reasoning_model": "ecnu-max",
+      "execution_model": "ecnu-plus",
+      "doc_budget": "solver",
+      "local_percent": "apply",
+      "doc_profile": "apply",
+      "doc_window": "off",
+      "doc_demand": "off",
+      "max_stage_requests": 99
+    },
+    "preflight_attempts": 4,
+    "candidates": 9,
+    "attempts": 180,
+    "tokens_reported": 3202952,
+    "usage_rows": 175,
+    "scores": {
+      "joint": {
+        "course": 100.0,
+        "passed": 4,
+        "zeros": 0
+      },
+      "plurality": {
+        "course": 100.0,
+        "passed": 4,
+        "zeros": 0
+      },
+      "raw": {
+        "course": 75.0,
+        "passed": 3,
+        "zeros": 1
+      },
+      "single": {
+        "course": 100.0,
+        "passed": 4,
+        "zeros": 0
+      }
+    },
+    "selection_matches_first_single": true,
+    "promoted": false,
+    "full_online_run": false,
+    "plan_sha256": "b7f572a7ba566563a2326edf44cae95c804eb7819bff147c212b4e02351b7d8e",
+    "freeze_sha256": "3d4fcd4675582d6952579a5d32b0f35a0a433bcd4bb9fe44eabe9f5826c72278"
+  },
+  "ledgers_sha256": {
+    "offline60.csv": "78a0f8e14c84f3363f9768f987193ecc4a6df7be7aa503b4138474a468c47b01",
+    "online4.csv": "d46f5ef940a368bf4793dec927fd0e8f70284056e0337223621b236b32b2f0bd",
+    "adaptive-docs.json": "8a220adce06109303efe13c74ded77e9a243d4e85d52e24d0dca27b0d32d135a",
+    "doc-profile.json": "7fa36ac345d68322047b02883f1b1e265198d46b45cc9ee5664e888fd7e89c76"
+  }
+}

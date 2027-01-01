@@ -29,6 +29,10 @@ from pathlib import Path
 from typing import Any, Optional
 
 from loguru import logger
+from tools_v2 import model_http
+from tools_v2.artifact_cache import normalization_targets
+from tools_v2.quality_config import doc_budget_mode, document_settings
+from data_quality import percent
 from pydantic_ai import Agent, capture_run_messages
 from pydantic_ai.models.openai import OpenAIChatModelSettings
 
@@ -723,7 +727,40 @@ async def run_planner(
     raise RuntimeError(f"planner failed after retry: {fails}")
 
 
-def _section_user_prompt(doc_text: str, plan: dict, section: dict) -> str:
+def section_window(doc_text: str, section: dict) -> str | None:
+    """Numbered source, exact unique anchors. Keep physical line numbers intact."""
+    start, end = section.get('start_line'), section.get('end_line')
+    if type(start) is not int or type(end) is not int:
+        return None
+    lines = doc_text.split('\n')
+    if not 1 <= start <= end <= len(lines):
+        return None
+    for field, n in [('start_marker', start), ('end_marker', end)]:
+        marker = section.get(field)
+        if not isinstance(marker, str) or len(marker.strip()) < 8:
+            return None
+        if marker not in lines[n - 1].partition('\t')[2] or doc_text.count(marker) != 1:
+            return None
+    selected = '\n'.join(lines[max(0, start - 3):end + 2])
+    return selected if len(selected) < len(doc_text) * 0.8 else None
+
+
+def _check_window_sources(section, header, rows):
+    if SRC_LINE_COL not in header:
+        return False
+    src = header.index(SRC_LINE_COL)
+    business = [i for i, name in enumerate(header) if name not in (SRC_LINE_COL, 'record_id')]
+    supported = 0
+    for row in rows:
+        if any(row[i] not in ('', 'NULL') for i in business):
+            line = row[src]
+            if not re.fullmatch(r'[0-9]{1,10}', line) or not section['start_line'] <= int(line) <= section['end_line']:
+                return False
+            supported += 1
+    return supported > 0
+
+
+def _section_user_prompt(doc_text: str, plan: dict, section: dict, *, windowed=False) -> str:
     # worker 只看 doc 端口径 (doc_meaning), 不看 task_meaning, 也不看 column_normalize.
     # 单位/格式归一统一交给 Phase 6 后处理. 这里把 dict-spec 扁平成 {col: doc_meaning},
     # 让 worker prompt 与改造前的旧 schema 形态保持一致, WORKER_SYSTEM 无需改动.
@@ -738,7 +775,8 @@ def _section_user_prompt(doc_text: str, plan: dict, section: dict) -> str:
     }
     return (
         "你是 section_id=" + str(section["id"]) + " 的 worker.\n"
-        "下面是完整文档 + 全局 plan + 你的 section spec.\n"
+        + ("下面是保留原行号的局部文档" if windowed else "下面是完整文档")
+        + " + 全局 plan + 你的 section spec.\n"
         "按 system 规则输出 markdown 表.\n\n"
         "===== plan =====\n"
         + json.dumps(plan_summary, ensure_ascii=False, indent=2)
@@ -785,7 +823,8 @@ async def run_section_worker(
     universe: set[str],
     trace: Optional[list[dict]] = None,
 ) -> tuple[dict, list[str], list[list[str]], list[str]]:
-    user = _section_user_prompt(doc_text, plan, section)
+    window = section_window(doc_text, section) if document_settings()['doc_window'] == 'apply' else None
+    user = _section_user_prompt(window or doc_text, plan, section, windowed=bool(window))
 
     last_fails: list[str] = []
     last_reply = ""
@@ -793,9 +832,13 @@ async def run_section_worker(
         reply, fr = await _chat(_model_nothink(), WORKER_SYSTEM, user, max_tokens=32768)
         last_reply = reply
         fails, header, rows, diag = validate_table(reply, fr, section, universe)
+        cropped = bool(window) and attempt == 0
+        if cropped and not fails and not _check_window_sources(section, header, rows):
+            fails.append('局部原文不足或来源行不符，使用完整原文复核')
         if trace is not None:
             trace.append({
                 "role": "section", "section_id": section.get("id"), "attempt": attempt,
+                "windowed": cropped, "prompt_chars": len(user),
                 "reply": reply, "fails": fails, "ok": not fails, "n_rows": len(rows),
             })
         if not fails:
@@ -1487,7 +1530,8 @@ async def _gen_transform_for_col(
     都已在对话历史里, 因此反馈轮只需回传"实跑发现的问题", 不再重复粘贴上轮代码 / 全量样例.
 
     停止条件: errored (抛异常/非法类型) 为空且 unchanged 相比上一轮不再变化 (收敛), 或到
-    max_rounds. unchanged 仅作软提示驱动继续修订, 不单独作硬停止 —— 本就是目标格式的值天然
+    max_rounds. solver 模式下首个无超时且无错误的候选已达到排序下界，可立即停止。
+    unchanged 仅作软提示驱动继续修订, 不单独作硬停止 —— 本就是目标格式的值天然
     unchanged, 否则会无限循环. 返回 errored 最少的那版可编译代码; 始终拿不到则 None.
     """
     sample_block = "\n".join(f"  - {v!r}" for v in distinct)
@@ -1505,7 +1549,7 @@ async def _gen_transform_for_col(
     history: list = []  # pydantic-ai ModelMessage 列表, 跨轮累积对话上下文
 
     best_code: str | None = None
-    best_errn: Optional[int] = None  # best_code 对应的 errored 条数
+    best_errn: Optional[tuple[int, int]] = None  # best_code 对应的 errored 条数
     prev_unchanged: Optional[set[str]] = None
     user = first_user
 
@@ -1518,6 +1562,9 @@ async def _gen_transform_for_col(
                     user, message_history=history or None, model_settings=settings
                 )
             except Exception as e:
+                refused = model_http.reserve_error(e)
+                if refused is not None:
+                    raise refused
                 logger.warning("[fanout] gen_transform: col={!r} round {} chat failed: {}: {}", col, rnd, type(e).__name__, e)
                 if trace is not None:
                     trace.append({
@@ -1575,6 +1622,9 @@ async def _gen_transform_for_col(
             col, rnd, n_changed, len(unchanged), len(errored), len(timed_out), code.count("\n") + 1,
         )
 
+        # Replacement is strictly by (timeout, errors). Later ties cannot win.
+        if doc_budget_mode() != 'off' and cur_key == (0, 0):
+            break
         cur_unchanged = set(unchanged)
         if not errored and not timed_out and rnd == 0 and not unchanged:
             break  # 首轮即全部改写, 无失败无死循环无遗留, 直接收
@@ -1638,21 +1688,16 @@ async def generate_transforms(
 
     列转换代码由与 planner 和 worker 相同的执行模型生成，再用本地数据验证。
     """
-    raw = plan.get("column_normalize")
-    if not isinstance(raw, dict) or not raw:
-        return {}
-    schema_set = set(schema_cols)
     out: dict[str, str] = {}
-    for col, spec in raw.items():
-        if col == "record_id" or col not in schema_set or not isinstance(spec, dict):
-            continue
-        target = spec.get("target_format")
-        if not isinstance(target, str) or not target.strip():
-            logger.warning("[fanout] gen_transform: skip col={!r} (target_format missing)", col)
-            continue
+    for col in normalization_targets(plan, rows, schema_cols):
+        spec = plan['column_normalize'][col]
+        target = spec['target_format']
         distinct = _distinct_nonnull(rows, col)
-        if not distinct:
-            continue  # 整列空, 无需归一
+        if (document_settings()['local_percent'] == 'apply' and not _identifier_column(plan, col)
+                and percent.preserve_nan(spec)):
+            distinct = [v for v in distinct if v != 'NaN']
+            if not distinct:
+                continue
         doc_fmt = spec.get("doc_format", "") if isinstance(spec.get("doc_format"), str) else ""
         code = await _gen_transform_for_col(col, target, doc_fmt, distinct, trace=trace, identifier=_identifier_column(plan, col))
         if code:
@@ -1695,6 +1740,10 @@ def apply_column_normalize(
         identifier = _identifier_column(plan, col)
         # 全量 distinct 非空原值 (limit 设为行数+1, 等效不截断).
         distinct = _distinct_nonnull(new_rows, col, limit=len(new_rows) + 1)
+        keep_nan = (document_settings()['local_percent'] == 'apply' and not identifier
+                    and percent.preserve_nan(plan['column_normalize'][col]))
+        if keep_nan:
+            distinct = [v for v in distinct if v != 'NaN']
         results, fatal = _run_transform_on_distinct(rule["transform_py"], distinct)
         # 建 {原值: (kind, new_value, errmsg)}. kind ∈ {str,num,none} 为成功; bad/err 为失败.
         vmap: dict[str, tuple[str, str, str]] = {}
@@ -1721,6 +1770,10 @@ def apply_column_normalize(
                     vmap[v] = ("err", v, "整列超时后未执行 (同一 transform 含死循环)")
         for r in new_rows:
             v = r.get(col)
+            if keep_nan and v == "NaN":
+                st["preserved_nan"] = st.get("preserved_nan", 0) + 1
+                st["skipped_null"] += 1
+                continue
             if v is None or v == "" or v == "NULL":
                 st["skipped_null"] += 1
                 continue
@@ -1799,6 +1852,55 @@ def apply_column_normalize(
     return new_rows, stats
 
 
+def local_percent_columns(plan, rows, cols):
+    if document_settings()['local_percent'] == 'off':
+        return []
+    schema = plan.get('schema') or {}
+    return [c for c in normalization_targets(plan, rows, cols)
+            if not _identifier_column(plan, c) and
+            percent.eligible(plan['column_normalize'][c], schema.get(c), (r.get(c) for r in rows))]
+
+
+async def normalize_document(plan, rows, cols, trace):
+    """Local transforms do not need HTTP admission. Only defer model-dependent work."""
+    local = local_percent_columns(plan, rows, cols)
+    remaining = {col: plan['column_normalize'][col] for col in normalization_targets(plan, rows, cols)
+                 if col not in local}
+    markers = []
+    if document_settings()['local_percent'] == 'apply':
+        markers = [c for c, spec in remaining.items()
+                   if not _identifier_column(plan, c) and percent.preserve_nan(spec)
+                   and all(r.get(c) in (None, '', 'NULL', 'NaN') for r in rows)]
+        for c in markers:
+            del remaining[c]
+    reduced = dict(plan, column_normalize=remaining)
+    transforms = {}
+    deferred = False
+    if remaining:
+        with model_http.optional_document():
+            free = model_http.get_stage_budget().document_remaining(model_http._current_task_id())
+            if free is not None and len(remaining) > free:
+                deferred = True
+            else:
+                try:
+                    transforms = await generate_transforms(reduced, rows, cols, trace=trace)
+                except model_http.ReserveReached:
+                    deferred = True
+    if deferred:
+        logger.info("[fanout] retain source values for {} deferred column(s)", len(remaining))
+        processed, stats = rows, {}
+    else:
+        processed, stats = apply_column_normalize(reduced, rows, cols, transforms)
+    if local:
+        processed, local_stats = percent.convert(processed, local)
+        stats.update(local_stats)
+        logger.info("[fanout] {} verified percent columns converted locally", len(local))
+    for c in markers:
+        stats[c] = dict(method='missing_only', applied=0, skipped_null=len(rows), failed=0, coerced=0,
+                        errors=[], samples=[], preserved_nan=sum(r.get(c) == 'NaN' for r in rows))
+    return processed, stats, deferred
+
+
 # ───────────────────── public entry ─────────────────────
 
 
@@ -1829,6 +1931,7 @@ class StructResult:
     # planner / section worker 的逐次 LLM 原始返回 + 校验结果 (含失败重试前的版本).
     # 体积大, 不进 result.json 缓存, 由 doc_prepare 单独落 <stem>.fanout_allmsg.json.
     trace: list[dict] = field(default_factory=list)
+    normalization_deferred: bool = False
 
     def to_jsonable(self) -> dict[str, Any]:
         return {
@@ -1844,6 +1947,7 @@ class StructResult:
             "global_notes": self.global_notes,
             "plan": self.plan,
             "normalize_stats": self.normalize_stats,
+            "normalization_deferred": self.normalization_deferred,
             "provenance": self.provenance,
             "col_to_section": self.col_to_section,
             "doc_sha256": self.doc_sha256,
@@ -1918,7 +2022,20 @@ async def structurize_doc(
         async with sem:
             return await run_section_worker(doc_text, plan, s, universe, trace)
 
-    results = await asyncio.gather(*[bounded(s) for s in plan["sections"]])
+    budget = model_http.get_stage_budget()
+    task_id = model_http._current_task_id()
+    free = budget.document_remaining(task_id)
+    if free is not None and len(plan['sections']) > free:
+        raise model_http.ReserveReached('insufficient capacity for all sections')
+    workers = [asyncio.create_task(bounded(s)) for s in plan["sections"]]
+    try:
+        results = await asyncio.gather(*workers)
+    finally:
+        # A refused worker must not leave siblings spending requests in the background.
+        for worker in workers:
+            if not worker.done():
+                worker.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
     n_failed = sum(1 for *_x, fails in results if fails)
 
     # Phase 5: assemble wide
@@ -1928,14 +2045,9 @@ async def structurize_doc(
         doc_path.name, len(cols), len(rows), n_failed, len(provenance),
     )
 
-    # Phase 5.5: 针对每个 column_normalize 列的全量 distinct 原值生成 transform_py
+    # Phase 5.5–6: verify local rules before estimating the model budget.
     # (planner 只声明 target_format, 转换逻辑在此处看到真实全量数据后生成, 避免覆盖不全).
-    transforms = await generate_transforms(plan, rows, cols, trace=trace)
-    if transforms:
-        logger.info("[fanout] doc={} generated transforms for cols={}", doc_path.name, list(transforms))
-
-    # Phase 6: column_normalize 后处理 (worker 不可见, planner-only 规则)
-    rows, norm_stats = apply_column_normalize(plan, rows, cols, transforms)
+    rows, norm_stats, deferred = await normalize_document(plan, rows, cols, trace)
     if norm_stats:
         for col, st in norm_stats.items():
             logger.info(
@@ -1966,6 +2078,7 @@ async def structurize_doc(
         global_notes=str(plan.get("global_notes", "") or ""),
         plan=plan,
         normalize_stats=norm_stats,
+        normalization_deferred=deferred,
         provenance=provenance,
         col_to_section=col_to_section,
         doc_sha256=doc_sha256,

@@ -1,114 +1,161 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1380" width="1200" height="1380" role="img" aria-labelledby="title desc">
-<title id="title">DataAgent alpha 控制流与贡献分工</title>
-<desc id="desc">按职责路由。ecnu-max 负责 Solver 主推理和视觉，ecnu-plus 负责相关性判断与抽取。每轮校验后按单源 Refine 精修。两份行列签名一致时提前停止，否则再求解一轮并选择中心表。冻结后双评分。</desc>
-<defs><marker id="arr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#496474"/></marker></defs>
-<rect width="1200" height="1380" rx="20" fill="#f6f9fb"/>
-<g font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif">
-<text x="42" y="49" font-size="35" text-anchor="start" fill="#133246" font-weight="700">DataAgent  /  alpha</text>
-<text x="42" y="84" font-size="19" text-anchor="start" fill="#496474" font-weight="400">控制流图  ·  在线双模型求解与离线回放共用选答逻辑</text>
-<rect x="615" y="36" width="17" height="17" rx="4" fill="#057360"/>
-<text x="639" y="52" font-size="18" text-anchor="start" fill="#057360" font-weight="700">本人主导</text>
-<rect x="755" y="36" width="17" height="17" rx="4" fill="#995009"/>
-<text x="779" y="52" font-size="18" text-anchor="start" fill="#995009" font-weight="700">队友主导</text>
-<rect x="895" y="36" width="17" height="17" rx="4" fill="#315d9b"/>
-<text x="919" y="52" font-size="18" text-anchor="start" fill="#315d9b" font-weight="700">原生资产</text>
-<rect x="1035" y="36" width="17" height="17" rx="4" fill="#614698"/>
-<text x="1059" y="52" font-size="18" text-anchor="start" fill="#614698" font-weight="700">共同整合</text>
-<rect x="24" y="112" width="1152" height="478" rx="16" fill="white" stroke="#d8e3ea"/>
-<text x="48" y="147" font-size="20" text-anchor="start" fill="#476073" font-weight="700">01    生成一份候选  ·  按题重复</text>
-<rect x="24" y="604" width="1152" height="548" rx="16" fill="white" stroke="#d8e3ea"/>
-<text x="300" y="639" font-size="20" text-anchor="start" fill="#476073" font-weight="700">02    精修、分歧判断与整表选择</text>
-<rect x="24" y="1166" width="1152" height="177" rx="16" fill="white" stroke="#d8e3ea"/>
-<text x="48" y="1201" font-size="20" text-anchor="start" fill="#476073" font-weight="700">03    冻结后评分</text>
-<path d="M325 215H415" fill="none" stroke="#496474" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arr)"/>
-<path d="M725 215H815" fill="none" stroke="#496474" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arr)"/>
-<path d="M970 253V310" fill="none" stroke="#496474" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arr)"/>
-<path d="M815 348H725" fill="none" stroke="#496474" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arr)"/>
-<path d="M415 348H325" fill="none" stroke="#496474" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arr)"/>
-<path d="M190 386V452" fill="none" stroke="#496474" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arr)"/>
-<path d="M330 501H415" fill="none" stroke="#496474" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arr)"/>
-<path d="M570 452V386" fill="none" stroke="#496474" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arr)"/>
-<path d="M725 501H815" fill="none" stroke="#496474" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arr)"/>
-<path d="M190 550V680" fill="none" stroke="#496474" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arr)"/>
-<path d="M970 680V657H190V680" fill="none" stroke="#496474" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arr)" stroke-dasharray="7 6"/>
-<path d="M325 717H415" fill="none" stroke="#496474" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arr)"/>
-<path d="M570 755V788" fill="none" stroke="#496474" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arr)"/>
-<path d="M720 837H815" fill="none" stroke="#496474" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arr)"/>
-<path d="M570 886V916" fill="none" stroke="#496474" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arr)"/>
-<path d="M970 799V775H1148V158H570V177" fill="none" stroke="#496474" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arr)"/>
-<path d="M420 965H325" fill="none" stroke="#496474" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arr)"/>
-<path d="M720 965H815" fill="none" stroke="#496474" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arr)"/>
-<path d="M190 1003V1090H415" fill="none" stroke="#496474" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arr)"/>
-<path d="M970 1003V1090H725" fill="none" stroke="#496474" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arr)"/>
-<path d="M570 1128V1238" fill="none" stroke="#496474" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arr)"/>
-<path d="M725 1276H815" fill="none" stroke="#496474" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arr)"/>
-<path d="M325 1276H415" fill="none" stroke="#496474" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#arr)" stroke-dasharray="7 6"/>
-<rect x="55" y="177" width="270" height="76" rx="13" fill="#e7eefb" stroke="#315d9b" stroke-width="1.8"/>
-<text x="190.0" y="209" font-size="21" text-anchor="middle" fill="#315d9b" font-weight="700">任务与上下文</text>
-<text x="190.0" y="236" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">问题、表格、文档、视频</text>
-<rect x="415" y="177" width="310" height="76" rx="13" fill="#e1f5f1" stroke="#057360" stroke-width="1.8"/>
-<text x="570.0" y="209" font-size="21" text-anchor="middle" fill="#057360" font-weight="700">按需启动独立求解</text>
-<text x="570.0" y="236" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">冻结题单、配置与请求上限</text>
-<rect x="815" y="177" width="310" height="76" rx="13" fill="#fff1d9" stroke="#995009" stroke-width="1.8"/>
-<text x="970.0" y="209" font-size="21" text-anchor="middle" fill="#995009" font-weight="700">角色路由与任务调度</text>
-<text x="970.0" y="236" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">主推理 ecnu-max · 主执行 ecnu-plus</text>
-<rect x="815" y="310" width="310" height="76" rx="13" fill="#e7eefb" stroke="#315d9b" stroke-width="1.8"/>
-<text x="970.0" y="342" font-size="21" text-anchor="middle" fill="#315d9b" font-weight="700">多模态预处理</text>
-<text x="970.0" y="369" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">plus 抽取与转换 · max 视觉识别</text>
-<rect x="415" y="310" width="310" height="76" rx="13" fill="#e7eefb" stroke="#315d9b" stroke-width="1.8"/>
-<text x="570.0" y="342" font-size="21" text-anchor="middle" fill="#315d9b" font-weight="700">Solver 工具循环</text>
-<text x="570.0" y="369" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">max 推理 · 本地执行 Python / SQL</text>
-<rect x="55" y="310" width="270" height="76" rx="13" fill="#e1f5f1" stroke="#057360" stroke-width="1.8"/>
-<text x="190.0" y="342" font-size="21" text-anchor="middle" fill="#057360" font-weight="700">Lite 运行保护</text>
-<text x="190.0" y="369" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">预算、收敛和输出检查</text>
-<path d="M190 452L330 501L190 550L50 501Z" stroke-width="2" stroke="#614698" fill="#f0ebff"/>
-<text x="190" y="508" font-size="19" text-anchor="middle" fill="#614698" font-weight="700">候选有效？</text>
-<path d="M570 452L725 501L570 550L415 501Z" stroke-width="2" stroke="#057360" fill="#e1f5f1"/>
-<text x="570" y="508" font-size="19" text-anchor="middle" fill="#057360" font-weight="700">允许重试？</text>
-<rect x="815" y="463" width="310" height="76" rx="13" fill="#fff0ee" stroke="#ad4234" stroke-width="1.8"/>
-<text x="970.0" y="495" font-size="21" text-anchor="middle" fill="#ad4234" font-weight="700">中止当前阶段</text>
-<text x="970.0" y="522" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">不把缺失输出当作候选</text>
-<rect x="55" y="680" width="270" height="76" rx="13" fill="#fff1d9" stroke="#995009" stroke-width="1.8"/>
-<text x="190.0" y="712" font-size="21" text-anchor="middle" fill="#995009" font-weight="700">单源 Refine</text>
-<text x="190.0" y="739" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">日期、源证据、字段投影</text>
-<rect x="415" y="680" width="310" height="76" rx="13" fill="#e1f5f1" stroke="#057360" stroke-width="1.8"/>
-<text x="570.0" y="712" font-size="21" text-anchor="middle" fill="#057360" font-weight="700">单源增强与候选校验</text>
-<text x="570.0" y="739" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">中文日期、辅助列保护、哈希</text>
-<rect x="815" y="680" width="310" height="76" rx="13" fill="#f0ebff" stroke="#614698" stroke-width="1.8"/>
-<text x="970.0" y="712" font-size="21" text-anchor="middle" fill="#614698" font-weight="700">离线回放路径</text>
-<text x="970.0" y="739" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">只读历史候选，跳过模型</text>
-<path d="M570 788L720 837L570 886L420 837Z" stroke-width="2" stroke="#057360" fill="#e1f5f1"/>
-<text x="570" y="844" font-size="19" text-anchor="middle" fill="#057360" font-weight="700">仅一份或两份冲突？</text>
-<rect x="815" y="799" width="310" height="76" rx="13" fill="#e1f5f1" stroke="#057360" stroke-width="1.8"/>
-<text x="970.0" y="831" font-size="21" text-anchor="middle" fill="#057360" font-weight="700">追加一轮</text>
-<text x="970.0" y="858" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">仅对仍有分歧或不足两份的题</text>
-<path d="M570 916L720 965L570 1014L420 965Z" stroke-width="2" stroke="#057360" fill="#e1f5f1"/>
-<text x="570" y="972" font-size="19" text-anchor="middle" fill="#057360" font-weight="700">两份签名一致？</text>
-<rect x="55" y="927" width="270" height="76" rx="13" fill="#e1f5f1" stroke="#057360" stroke-width="1.8"/>
-<text x="190.0" y="959" font-size="21" text-anchor="middle" fill="#057360" font-weight="700">两份一致即停</text>
-<text x="190.0" y="986" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">保留首份完整表</text>
-<rect x="815" y="927" width="310" height="76" rx="13" fill="#e1f5f1" stroke="#057360" stroke-width="1.8"/>
-<text x="970.0" y="959" font-size="21" text-anchor="middle" fill="#057360" font-weight="700">三份行列联合选择</text>
-<text x="970.0" y="986" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">多重集距离和最小，平局取早</text>
-<rect x="415" y="1052" width="310" height="76" rx="13" fill="#e1f5f1" stroke="#057360" stroke-width="1.8"/>
-<text x="570.0" y="1084" font-size="21" text-anchor="middle" fill="#057360" font-weight="700">确定整表并冻结</text>
-<text x="570.0" y="1111" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">保留来源、原始字节与指纹</text>
-<rect x="55" y="1238" width="270" height="76" rx="13" fill="#e7eefb" stroke="#315d9b" stroke-width="1.8"/>
-<text x="190.0" y="1270" font-size="21" text-anchor="middle" fill="#315d9b" font-weight="700">评测参考答案</text>
-<text x="190.0" y="1297" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">仅退出并冻结后加载</text>
-<rect x="415" y="1238" width="310" height="76" rx="13" fill="#e7eefb" stroke="#315d9b" stroke-width="1.8"/>
-<text x="570.0" y="1270" font-size="21" text-anchor="middle" fill="#315d9b" font-weight="700">两个独立评分器</text>
-<text x="570.0" y="1297" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">课程列匹配与官方整表通过</text>
-<rect x="815" y="1238" width="310" height="76" rx="13" fill="#f0ebff" stroke="#614698" stroke-width="1.8"/>
-<text x="970.0" y="1270" font-size="21" text-anchor="middle" fill="#614698" font-weight="700">汇总与阶段验收</text>
-<text x="970.0" y="1297" font-size="17" text-anchor="middle" fill="#173247" font-weight="400">同预算对照、成本与晋级检查</text>
-<text x="369" y="490" font-size="17" text-anchor="middle" fill="#3b5869" font-weight="400">否</text>
-<text x="605" y="419" font-size="17" text-anchor="middle" fill="#3b5869" font-weight="400">是</text>
-<text x="770" y="490" font-size="17" text-anchor="middle" fill="#3b5869" font-weight="400">否</text>
-<text x="211" y="582" font-size="17" text-anchor="middle" fill="#3b5869" font-weight="400">是</text>
-<text x="766" y="827" font-size="17" text-anchor="middle" fill="#3b5869" font-weight="400">是</text>
-<text x="599" y="906" font-size="17" text-anchor="middle" fill="#3b5869" font-weight="400">否</text>
-<text x="370" y="955" font-size="17" text-anchor="middle" fill="#3b5869" font-weight="400">是</text>
-<text x="768" y="955" font-size="17" text-anchor="middle" fill="#3b5869" font-weight="400">否</text>
-<text x="600" y="1370" font-size="17" text-anchor="middle" fill="#456173" font-weight="400">菱形表示决策。在线先后取两份，只有分歧题才取第三份。回放不触发在线请求。</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="1810" viewBox="0 0 1280 1810" role="img" aria-labelledby="t d">
+<title id="t">DataAgent alpha 定版控制流与技术分工</title>
+<desc id="d">每波预留求解预算。文档根据缓存与额度决定是否结构化，核验业务投影，交由 Solver 求解。单源精修后，首两份一致则停止，否则追加第三份。选答冻结后评分。原提交单独保留。</desc>
+<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path fill="#546883" d="M0 0L10 5L0 10Z"/></marker></defs>
+<rect width="1280" height="1810" fill="#f3f6fa"/>
+<g font-family="'Microsoft YaHei','Noto Sans CJK SC','WenQuanYi Zen Hei','PingFang SC',sans-serif">
+<rect x="0" y="0" width="1280" height="150" rx="0" fill="#142c47" stroke="none" stroke-width="1.7"/>
+<text x="64" y="55" font-size="38" text-anchor="start" font-weight="700" fill="#fff">DataAgent  /  alpha</text>
+<text x="1212" y="53" font-size="23" text-anchor="end" font-weight="400" fill="#d6e3f3">控制流图  CFG     ·     2027.01.01</text>
+<rect x="64" y="81" width="269" height="44" rx="8" fill="#e8f1ff" stroke="none" stroke-width="1.7"/>
+<text x="198" y="110" font-size="20" text-anchor="middle" font-weight="700" fill="#154f96">原生资产 · 冠军与评测</text>
+<rect x="353" y="81" width="269" height="44" rx="8" fill="#e0f5ec" stroke="none" stroke-width="1.7"/>
+<text x="487" y="110" font-size="20" text-anchor="middle" font-weight="700" fill="#00694f">本人主导 · 保真与控制</text>
+<rect x="642" y="81" width="269" height="44" rx="8" fill="#fff2dc" stroke="none" stroke-width="1.7"/>
+<text x="776" y="110" font-size="20" text-anchor="middle" font-weight="700" fill="#934609">队友主导 · 接入与精修</text>
+<rect x="931" y="81" width="269" height="44" rx="8" fill="#f2edff" stroke="none" stroke-width="1.7"/>
+<text x="1065" y="110" font-size="20" text-anchor="middle" font-weight="700" fill="#61419e">共同集成 · 运行与交付</text>
+<rect x="40" y="170" width="1200" height="742" rx="20" fill="#ffffff" stroke="#d7e1ed" stroke-width="1.7"/>
+<rect x="69" y="189" width="52" height="34" rx="8" fill="#142c47" stroke="none" stroke-width="1.7"/>
+<text x="95" y="214" font-size="21" text-anchor="middle" font-weight="700" fill="#fff">01</text>
+<text x="136" y="213" font-size="26" text-anchor="start" font-weight="700" fill="#142c47">输入、文档预处理与预算分配</text>
+<text x="1208" y="214" font-size="18" text-anchor="end" font-weight="400" fill="#546883">每波独立计数   /   ecnu-max 主推理   ·   ecnu-plus 主执行</text>
+<rect x="40" y="932" width="1200" height="355" rx="20" fill="#ffffff" stroke="#d7e1ed" stroke-width="1.7"/>
+<rect x="69" y="951" width="52" height="34" rx="8" fill="#142c47" stroke="none" stroke-width="1.7"/>
+<text x="95" y="976" font-size="21" text-anchor="middle" font-weight="700" fill="#fff">02</text>
+<text x="136" y="975" font-size="26" text-anchor="start" font-weight="700" fill="#142c47">工具求解与单源精修</text>
+<text x="1208" y="976" font-size="18" text-anchor="end" font-weight="400" fill="#546883">每份候选只精修一次   /   离线回放从原始预测进入</text>
+<rect x="40" y="1307" width="1200" height="398" rx="20" fill="#ffffff" stroke="#d7e1ed" stroke-width="1.7"/>
+<rect x="69" y="1326" width="52" height="34" rx="8" fill="#142c47" stroke="none" stroke-width="1.7"/>
+<text x="95" y="1351" font-size="21" text-anchor="middle" font-weight="700" fill="#fff">03</text>
+<text x="136" y="1350" font-size="26" text-anchor="start" font-weight="700" fill="#142c47">按需追加候选与双评分</text>
+<text x="1208" y="1351" font-size="18" text-anchor="end" font-weight="400" fill="#546883">全程选择完整表   /   冻结前不读取参考答案</text>
+<path d="M417 284H466" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M813 284H862" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M417 1050H466" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M813 1050H862" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M1036 328V355H244V399" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M640 355V385" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M812 443H862" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M1209 443H1225V830H1210" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M640 501V532" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M812 590H862" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M640 648V670" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M640 758V786" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M1036 634V713H840V818q-15 12 0 24V890" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M813 830H862" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M244 487V670" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M244 758V890H1036V874" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" />
+<path d="M244 890V904H440V993H244V1005" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M640 1094V1126H244V1095" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M1036 1094V1166" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M863 1211H814" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M467 1211H418" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M244 1255V1271H484V1377H277" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M72 1425H21V284H70" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M416 1425H467" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M812 1425H862" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M640 1483V1510" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M1036 1469V1497H652q-12 -14 -24 0H244V1509" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M467 1554H418" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M244 1598V1651H466" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<path d="M813 1651H862" stroke="#546883" stroke-width="2.6" stroke-linejoin="round" fill="none" marker-end="url(#arr)" />
+<rect x="71" y="240" width="346" height="88" rx="13" fill="#f2edff" stroke="#9f88d6" stroke-width="1.7"/>
+<text x="244" y="278" font-size="23" text-anchor="middle" font-weight="700" fill="#61419e">问题与多源文件</text>
+<text x="244" y="309" font-size="18" text-anchor="middle" font-weight="400" fill="#304764">固定题单、输入与运行身份</text>
+<rect x="467" y="240" width="346" height="88" rx="13" fill="#fff2dc" stroke="#e1a142" stroke-width="1.7"/>
+<text x="640" y="278" font-size="23" text-anchor="middle" font-weight="700" fill="#934609">ECNU 接入与调度</text>
+<text x="640" y="309" font-size="18" text-anchor="middle" font-weight="400" fill="#304764">并发、重试与运行记录</text>
+<rect x="863" y="240" width="346" height="88" rx="13" fill="#e0f5ec" stroke="#4baf90" stroke-width="1.7"/>
+<text x="1036" y="278" font-size="23" text-anchor="middle" font-weight="700" fill="#00694f">预留 Solver 请求</text>
+<text x="1036" y="309" font-size="18" text-anchor="middle" font-weight="400" fill="#304764">按题预留，发送前计数，结束释放</text>
+<rect x="71" y="399" width="346" height="88" rx="13" fill="#e8f1ff" stroke="#719ed7" stroke-width="1.7"/>
+<text x="244" y="437" font-size="23" text-anchor="middle" font-weight="700" fill="#154f96">表格、数据库与视频</text>
+<text x="244" y="468" font-size="18" text-anchor="middle" font-weight="400" fill="#304764">按输入启用探查、视觉与语音处理</text>
+<path d="M468 443l172 -58 172 58 -172 58Z" stroke="#9f88d6" stroke-width="2" fill="#f2edff"/>
+<text x="640" y="450" font-size="21" text-anchor="middle" font-weight="700" fill="#61419e">命中完整文档缓存？</text>
+<path d="M468 590l172 -58 172 58 -172 58Z" stroke="#4baf90" stroke-width="2" fill="#e0f5ec"/>
+<text x="640" y="597" font-size="21" text-anchor="middle" font-weight="700" fill="#00694f">额度够完成分段？</text>
+<rect x="863" y="546" width="346" height="88" rx="13" fill="#e0f5ec" stroke="#4baf90" stroke-width="1.7"/>
+<text x="1036" y="584" font-size="23" text-anchor="middle" font-weight="700" fill="#00694f">跳过高成本抽取</text>
+<text x="1036" y="615" font-size="18" text-anchor="middle" font-weight="400" fill="#304764">保留可查询的原文行表</text>
+<rect x="71" y="670" width="346" height="88" rx="13" fill="#e8f1ff" stroke="#719ed7" stroke-width="1.7"/>
+<text x="244" y="708" font-size="23" text-anchor="middle" font-weight="700" fill="#154f96">注册可用数据源</text>
+<text x="244" y="739" font-size="18" text-anchor="middle" font-weight="400" fill="#304764">表结构与多模态证据</text>
+<rect x="467" y="670" width="346" height="88" rx="13" fill="#e8f1ff" stroke="#719ed7" stroke-width="1.7"/>
+<text x="640" y="708" font-size="23" text-anchor="middle" font-weight="700" fill="#154f96">文档规划与分段抽取</text>
+<text x="640" y="739" font-size="18" text-anchor="middle" font-weight="400" fill="#304764">plus 抽取并合并各段记录</text>
+<rect x="467" y="786" width="346" height="88" rx="13" fill="#e0f5ec" stroke="#4baf90" stroke-width="1.7"/>
+<text x="640" y="824" font-size="23" text-anchor="middle" font-weight="700" fill="#00694f">本地百分数转换与早停</text>
+<text x="640" y="855" font-size="18" text-anchor="middle" font-weight="400" fill="#304764">复杂列按额度处理，超额保留原值</text>
+<rect x="863" y="399" width="346" height="88" rx="13" fill="#f2edff" stroke="#9f88d6" stroke-width="1.7"/>
+<text x="1036" y="437" font-size="23" text-anchor="middle" font-weight="700" fill="#61419e">复用已完成的抽取</text>
+<text x="1036" y="468" font-size="18" text-anchor="middle" font-weight="400" fill="#304764">跳过规划、分段与转换</text>
+<rect x="863" y="786" width="346" height="88" rx="13" fill="#e0f5ec" stroke="#4baf90" stroke-width="1.7"/>
+<text x="1036" y="824" font-size="23" text-anchor="middle" font-weight="700" fill="#00694f">SQLite 入库与质量核验</text>
+<text x="1036" y="855" font-size="18" text-anchor="middle" font-weight="400" fill="#304764">检查投影、缺口，最多两条提示</text>
+<rect x="71" y="1006" width="346" height="88" rx="13" fill="#e8f1ff" stroke="#719ed7" stroke-width="1.7"/>
+<text x="244" y="1044" font-size="23" text-anchor="middle" font-weight="700" fill="#154f96">Solver · ecnu-max</text>
+<text x="244" y="1075" font-size="18" text-anchor="middle" font-weight="400" fill="#304764">探查、编写并执行查询程序</text>
+<rect x="467" y="1006" width="346" height="88" rx="13" fill="#e0f5ec" stroke="#4baf90" stroke-width="1.7"/>
+<text x="640" y="1044" font-size="23" text-anchor="middle" font-weight="700" fill="#00694f">Lite 循环保护</text>
+<text x="640" y="1075" font-size="18" text-anchor="middle" font-weight="400" fill="#304764">跟踪重复探查、执行反馈与预算</text>
+<rect x="863" y="1006" width="346" height="88" rx="13" fill="#f2edff" stroke="#9f88d6" stroke-width="1.7"/>
+<text x="1036" y="1044" font-size="23" text-anchor="middle" font-weight="700" fill="#61419e">原始预测与完成凭据</text>
+<text x="1036" y="1075" font-size="18" text-anchor="middle" font-weight="400" fill="#304764">保存原始表，供单源对照</text>
+<rect x="863" y="1167" width="346" height="88" rx="13" fill="#fff2dc" stroke="#e1a142" stroke-width="1.7"/>
+<text x="1036" y="1205" font-size="23" text-anchor="middle" font-weight="700" fill="#934609">Refine 主流程</text>
+<text x="1036" y="1236" font-size="18" text-anchor="middle" font-weight="400" fill="#304764">日期修正、证据核对、字段投影</text>
+<rect x="467" y="1167" width="346" height="88" rx="13" fill="#e0f5ec" stroke="#4baf90" stroke-width="1.7"/>
+<text x="640" y="1205" font-size="23" text-anchor="middle" font-weight="700" fill="#00694f">Refine 内部增强</text>
+<text x="640" y="1236" font-size="18" text-anchor="middle" font-weight="400" fill="#304764">中文日期、原样保留、辅助列保护</text>
+<rect x="71" y="1167" width="346" height="88" rx="13" fill="#f2edff" stroke="#9f88d6" stroke-width="1.7"/>
+<text x="244" y="1205" font-size="23" text-anchor="middle" font-weight="700" fill="#61419e">完整单源候选</text>
+<text x="244" y="1236" font-size="18" text-anchor="middle" font-weight="400" fill="#304764">保留每份 CSV 及来源</text>
+<path d="M72 1425l172 -58 172 58 -172 58Z" stroke="#4baf90" stroke-width="2" fill="#e0f5ec"/>
+<text x="244" y="1432" font-size="21" text-anchor="middle" font-weight="700" fill="#00694f">只有首份？</text>
+<path d="M468 1425l172 -58 172 58 -172 58Z" stroke="#4baf90" stroke-width="2" fill="#e0f5ec"/>
+<text x="640" y="1432" font-size="21" text-anchor="middle" font-weight="700" fill="#00694f">前两份签名一致？</text>
+<rect x="863" y="1381" width="346" height="88" rx="13" fill="#e0f5ec" stroke="#4baf90" stroke-width="1.7"/>
+<text x="1036" y="1419" font-size="23" text-anchor="middle" font-weight="700" fill="#00694f">取首份并早停</text>
+<text x="1036" y="1450" font-size="18" text-anchor="middle" font-weight="400" fill="#304764">行与列的多重集均相同</text>
+<rect x="467" y="1510" width="346" height="88" rx="13" fill="#e0f5ec" stroke="#4baf90" stroke-width="1.7"/>
+<text x="640" y="1548" font-size="23" text-anchor="middle" font-weight="700" fill="#00694f">再走一波，取第三份</text>
+<text x="640" y="1579" font-size="18" text-anchor="middle" font-weight="400" fill="#304764">按距离和选中心表，同分取较早者</text>
+<rect x="71" y="1510" width="346" height="88" rx="13" fill="#e0f5ec" stroke="#4baf90" stroke-width="1.7"/>
+<text x="244" y="1548" font-size="23" text-anchor="middle" font-weight="700" fill="#00694f">联合选答 · joint</text>
+<text x="244" y="1579" font-size="18" text-anchor="middle" font-weight="400" fill="#304764">整表选取，保留行列与原始格式</text>
+<rect x="467" y="1607" width="346" height="88" rx="13" fill="#f2edff" stroke="#9f88d6" stroke-width="1.7"/>
+<text x="640" y="1645" font-size="23" text-anchor="middle" font-weight="700" fill="#61419e">冻结分支与来源</text>
+<text x="640" y="1676" font-size="18" text-anchor="middle" font-weight="400" fill="#304764">单源、简单投票、联合选答</text>
+<rect x="863" y="1607" width="346" height="88" rx="13" fill="#e8f1ff" stroke="#719ed7" stroke-width="1.7"/>
+<text x="1036" y="1645" font-size="23" text-anchor="middle" font-weight="700" fill="#154f96">两套评分器</text>
+<text x="1036" y="1676" font-size="18" text-anchor="middle" font-weight="400" fill="#304764">课程列匹配与官方整表通过</text>
+<rect x="669" y="363" width="80" height="23" rx="5" fill="white" stroke="none" stroke-width="1.7"/>
+<text x="709" y="380" font-size="17" text-anchor="middle" font-weight="700" fill="#304764">相关文档</text>
+<rect x="823" y="412" width="29" height="23" rx="5" fill="white" stroke="none" stroke-width="1.7"/>
+<text x="837" y="429" font-size="17" text-anchor="middle" font-weight="700" fill="#304764">是</text>
+<rect x="662" y="505" width="29" height="23" rx="5" fill="white" stroke="none" stroke-width="1.7"/>
+<text x="676" y="522" font-size="17" text-anchor="middle" font-weight="700" fill="#304764">否</text>
+<rect x="823" y="563" width="29" height="23" rx="5" fill="white" stroke="none" stroke-width="1.7"/>
+<text x="837" y="580" font-size="17" text-anchor="middle" font-weight="700" fill="#304764">否</text>
+<rect x="662" y="647" width="29" height="23" rx="5" fill="white" stroke="none" stroke-width="1.7"/>
+<text x="676" y="664" font-size="17" text-anchor="middle" font-weight="700" fill="#304764">是</text>
+<rect x="385" y="1115" width="114" height="23" rx="5" fill="white" stroke="none" stroke-width="1.7"/>
+<text x="442" y="1132" font-size="17" text-anchor="middle" font-weight="700" fill="#304764">在预算内修正</text>
+<rect x="1073" y="1120" width="80" height="23" rx="5" fill="white" stroke="none" stroke-width="1.7"/>
+<text x="1113" y="1137" font-size="17" text-anchor="middle" font-weight="700" fill="#304764">本地精修</text>
+<rect x="428" y="1396" width="29" height="23" rx="5" fill="white" stroke="none" stroke-width="1.7"/>
+<text x="442" y="1413" font-size="17" text-anchor="middle" font-weight="700" fill="#304764">否</text>
+<rect x="823" y="1396" width="29" height="23" rx="5" fill="white" stroke="none" stroke-width="1.7"/>
+<text x="837" y="1413" font-size="17" text-anchor="middle" font-weight="700" fill="#304764">是</text>
+<rect x="659" y="1467" width="29" height="23" rx="5" fill="white" stroke="none" stroke-width="1.7"/>
+<text x="673" y="1484" font-size="17" text-anchor="middle" font-weight="700" fill="#304764">否</text>
+<g transform="translate(22 803) rotate(-90)">
+<rect x="-65" y="-11" width="131" height="23" rx="5" fill="white" stroke="none" stroke-width="1.7"/>
+<text x="0" y="6" font-size="17" text-anchor="middle" font-weight="700" fill="#304764">是，启动第二波</text>
+</g>
+<rect x="40" y="1724" width="1200" height="68" rx="14" fill="#e6edf5" stroke="none" stroke-width="1.7"/>
+<text x="65" y="1766" font-size="22" text-anchor="start" font-weight="700" fill="#142c47">历史提交  839299a</text>
+<text x="1210" y="1766" font-size="20" text-anchor="end" font-weight="400" fill="#304764">历史候选投票与视频核验   ·   87.1388 分，49/60   ·   与本次四题复测分开记录</text>
 </g></svg>

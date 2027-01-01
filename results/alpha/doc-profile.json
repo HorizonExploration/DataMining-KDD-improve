@@ -1,0 +1,92 @@
+{
+  "task": "ALPHA-03",
+  "baseline": "839299a",
+  "mode": "offline",
+  "new_model_requests": 0,
+  "defaults": {
+    "doc_profile": "apply",
+    "column_fidelity": "off",
+    "source_recovery": "off"
+  },
+  "previews": 12,
+  "offline_tests": 198,
+  "quality_chain_tests": 9,
+  "projection": {
+    "tables": 199,
+    "rows": 9007,
+    "sql_columns": 3618,
+    "exact": 199,
+    "pairs": 649,
+    "key_warnings": 0,
+    "normalized_fields": 1645,
+    "gaps": 1343,
+    "gap_columns": 62,
+    "literal_nulls": 15,
+    "other_gaps": 1328,
+    "without_main": 1265,
+    "ks_columns": 15,
+    "ks_displayable": 0,
+    "tasks_with_docs": 110,
+    "flagged": 34,
+    "alerts": 51,
+    "normalizer_guard_fields": 36,
+    "fallback_fields": 55
+  },
+  "controlled": [
+    {
+      "scenario": "even_ranks",
+      "rows": 144,
+      "missing": 36,
+      "ks": 0.018519,
+      "max_share_change": 0.00463,
+      "full_mean": 280.2986111111111,
+      "observed_mean": 280.851852,
+      "relative_shift_pct": 0.1974
+    },
+    {
+      "scenario": "top_quartile",
+      "rows": 144,
+      "missing": 36,
+      "ks": 1.0,
+      "max_share_change": 0.25,
+      "full_mean": 280.2986111111111,
+      "observed_mean": 225.342593,
+      "relative_shift_pct": -19.6062
+    }
+  ],
+  "historical_replay": {
+    "matched_decisions": 60,
+    "matched_hashes": 240,
+    "summary": {
+      "joint": {
+        "course": 86.37483333333333,
+        "passed": 47,
+        "zeros": 6
+      },
+      "plurality": {
+        "course": 86.3055,
+        "passed": 48,
+        "zeros": 7
+      },
+      "raw": {
+        "course": 75.76083333333334,
+        "passed": 35,
+        "zeros": 11
+      },
+      "single": {
+        "course": 85.361,
+        "passed": 46,
+        "zeros": 7
+      }
+    },
+    "new_http": 0
+  },
+  "submission": {
+    "method": "single_vote_video_prefix",
+    "course": 87.1388,
+    "official": 49,
+    "matched_files": 60,
+    "zip_sha256": "8b1a2d9046b16ec5ee0024b65de854b304465aeea8d15153b99797d1f2c97260"
+  },
+  "online_score": null
+}

@@ -23,7 +23,10 @@ from check_model import classify_response_model
 from consensus import plurality, signature
 from stream import choose
 from tools_v2.artifact_cache import atomic_json, file_digest
-from tools_v2.runtime_config import ECNU_EXECUTION_MODEL, ECNU_REASONING_MODEL
+from tools_v2.quality_config import DOC_OPTIONS, DATA_QUALITY_DEFAULTS, document_settings
+from tools_v2.runtime_config import ECNU_EXECUTION_MODEL, ECNU_REASONING_MODEL, resolve_runtime_env
+
+DEFAULT_PROFILE = DATA_QUALITY_DEFAULTS['KDD_DOC_PROFILE']
 
 # Sampling metadata only. The solver and selectors get no development labels.
 PILOT = ['task_127', 'task_140', 'task_196', 'task_259']
@@ -72,6 +75,9 @@ def environment(stage):
                MODEL_MAX_CONCURRENCY='2', KDD_SOLVER_REQUEST_LIMIT='80', KDD_TASK_WALL_SECONDS='5400',
                KDD_RUN_TIMEOUT=timeout, KDD_MAX_STAGE_REQUESTS=str(limit), PYTHONDONTWRITEBYTECODE='1')
     env.pop('KDD_DOC_CACHE_DIR', None)
+    # Freeze the resolved mode for every wave, even if .env changes during a run.
+    resolved = resolve_runtime_env(ROOT, env)
+    env.update({key: resolved[key] for key in ('KDD_DOC_PROFILE', *DOC_OPTIONS)})
     return env
 
 
@@ -83,9 +89,10 @@ def preview(stage, tasks, env):
                     model=ECNU_EXECUTION_MODEL, video_model=ECNU_REASONING_MODEL,
                     solver_prompt='p14', task_parallel=4, request_concurrency=2,
                     quality_mode='lite', join_diagnostics=False, column_fidelity='off',
-                    source_recovery='off', solver_request_limit=80, document_cache='readwrite',
+                    source_recovery='off', doc_profile=env['KDD_DOC_PROFILE'], solver_request_limit=80, document_cache='readwrite',
                     max_stage_requests=LIMITS[stage][0], run_timeout=LIMITS[stage][1],
                     refine=False, live_score=False, resume_from=None)
+    expected.update(document_settings(env))
     for k, v in expected.items():
         require(result[k] == v, 'unexpected launch setting: ' + k)
     return result
@@ -173,15 +180,23 @@ def launch(out, n, tasks, env):
                 process.wait(timeout=15)
 
 
-def validate_wave(run, tasks, limit):
+def validate_wave(run, tasks, limit, *, doc_profile=DEFAULT_PROFILE, doc_options=None):
     manifest, resume = read(run/'run_manifest.json'), read(run/'resume.json')
     require((run/'exit-code.txt').read_text().strip()=='0', 'nonzero exit')
     require(manifest['tasks']==resume['pending_tasks']==tasks and not resume['reused_tasks']
             and resume['source_run'] is None, 'task coverage or reuse')
     config = manifest['identity']['configuration']
     require(all(config.get(k) == v for k, v in ROLE_ENV.items()), 'wave role configuration drift')
+    settings = document_settings({}) if doc_options is None else doc_options
+    require(all(config.get(key) == settings[field] for key, (field, _) in DOC_OPTIONS.items()),
+            'wave document budget or processing drift')
+    require(config.get('KDD_DOC_PROFILE') == doc_profile
+            and config.get('KDD_COLUMN_FIDELITY') == config.get('KDD_SOURCE_RECOVERY') == 'off',
+            'wave document quality configuration drift')
     usage = read(run/'temp/logs/token_summary.json')
     total = usage['total']
+    if settings['doc_budget'] == 'solver':
+        require(total['stage_budget'].get('solver_floor', 0) > 0, 'solver reservation missing')
     require(not total['stop_reasons'] and not total['stage_budget']['exhausted']
             and total['stage_budget']['max_requests']==limit
             and 0 < total['total_http_attempts'] < limit, 'budget or model stop')
@@ -241,7 +256,7 @@ def accept_candidate(out, task, source, folder, record, buffers, decisions):
     del buffers[task]
 
 
-def solve(out, tasks, get_run, limit, root=ROOT):
+def solve(out, tasks, get_run, limit, root=ROOT, *, doc_profile=DEFAULT_PROFILE, doc_options=None):
     require(tasks and len(tasks)==len(set(tasks)), 'empty or duplicated tasks')
     pending = list(tasks)
     data = {t:{} for t in tasks}
@@ -252,7 +267,7 @@ def solve(out, tasks, get_run, limit, root=ROOT):
         started = time.monotonic()
         run = get_run(n, list(pending)).resolve()
         require(run.name not in {s['name'] for s in sources}, 'repeated run')
-        usage = validate_wave(run, pending, limit)
+        usage = validate_wave(run, pending, limit, doc_profile=doc_profile, doc_options=doc_options)
         dest = out/f'single{n}'
         _, paths, steps = compare_cases(run)[1]
         info = ref.generate(paths,dest,steps,3,root=root,tasks_override=list(pending))
@@ -322,7 +337,7 @@ def score(out, stage):
     print(json.dumps({k:v for k,v in report.items() if k!='scores'},indent=2))
 
 
-def prior(stage, parent, code, inputs=None):
+def prior(stage, parent, code, inputs=None, *, doc_profile=DEFAULT_PROFILE, doc_options=None):
     for expected in {'pilot':(), 'confirm':('pilot',), 'full':('confirm','pilot')}[stage]:
         require(parent is not None, 'previous stage required')
         folder = Path(parent).resolve()
@@ -331,6 +346,11 @@ def prior(stage, parent, code, inputs=None):
         require(plan.get('version') == report.get('version') == VERSION
                 and plan.get('mode') != 'offline-replay' and freeze.get('online_eligible', True),
                 'previous stage is not an online alpha run')
+        settings = document_settings({}) if doc_options is None else doc_options
+        require(all(plan.get('preview', {}).get(k) == v for k, v in settings.items()),
+                'previous stage document budget or processing drift')
+        require(plan.get('preview', {}).get('doc_profile') == doc_profile,
+                'previous stage document profile drift')
         tasks = PILOT if expected=='pilot' else PILOT+GUARDS
         require(plan['tasks']==freeze['tasks']==tasks and plan['inputs']==inputs, 'task or input drift')
         for arm in ARMS:
@@ -367,7 +387,7 @@ def main():
         return
     plan['inputs']={t:ref.input_fingerprint(ROOT/'data/input60'/t)
                     for t in read(ROOT/'data/public_reference_tasks.json')['task_ids']}
-    prior(stage,options.parent,code,plan['inputs'])
+    prior(stage,options.parent,code,plan['inputs'],doc_profile=env['KDD_DOC_PROFILE'],doc_options=document_settings(env))
     require(plan['preview']['api_key_configured'],'credential missing')
     out=ROOT/'runs'/(VERSION+'-'+stage+'-'+secrets.token_hex(6))
     out.mkdir(parents=True)
@@ -385,7 +405,7 @@ def main():
         require(identity['inputs']==plan['inputs'] and all(code.get(k)==v for k,v in identity['source'].items()),'input or runtime drift')
         return run
 
-    solve(out,tasks,next_run,LIMITS[stage][0])
+    solve(out,tasks,next_run,LIMITS[stage][0],doc_profile=env['KDD_DOC_PROFILE'],doc_options=document_settings(env))
     require(code==code_hashes(),'code changed before scoring')
     score(out,stage)
 

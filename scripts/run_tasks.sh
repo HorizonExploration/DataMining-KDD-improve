@@ -28,7 +28,10 @@ print_usage() {
 选项：
   --lite             按 alpha 单轮预设启用运行保护与隔离缓存，与 --b0 互斥
   两种模式独立读取 KDD_SOLVER_PROMPT=champion|p13|p14|p17 和 KDD_JOIN_DIAGNOSTICS=0|1
-  文档预处理独立配置 KDD_COLUMN_FIDELITY 和 KDD_SOURCE_RECOVERY，均可选 off|audit|apply，默认 off
+  文档预处理独立配置 KDD_COLUMN_FIDELITY、KDD_SOURCE_RECOVERY 和 KDD_DOC_PROFILE，均可选 off|audit|apply
+  KDD_DOC_BUDGET=solver 保护求解请求，KDD_LOCAL_PERCENT=apply 本地百分数转换，均可设为 off
+  KDD_DOC_WINDOW 和 KDD_DOC_DEMAND 取 off 或 apply，默认 off
+  KDD_COLUMN_FIDELITY、KDD_SOURCE_RECOVERY 默认 off。KDD_DOC_PROFILE 默认 apply，只提供核查提示，不改写业务值
   --b0               关闭 Lite 保护，原始提示另设 KDD_SOLVER_PROMPT=champion
   --all              运行固定公开 60 题
   --focus14          运行第四轮 P9 定向 14 题
@@ -316,7 +319,8 @@ cd "$KDD_ROOT/champion"
         "$KDD_DOC_CACHE_MODE" "$KDD_DOC_CACHE_DIR" "$FAST" "$RESUME_FROM"
     printf 'REFINE=%s\nREFINE_CASE=%s\nPRESET=%s\n' "$REFINE" "$REFINE_CASE" "$PRESET"
     printf 'KDD_SOLVER_PROMPT=%s\nKDD_JOIN_DIAGNOSTICS=%s\n' "$KDD_SOLVER_PROMPT" "$KDD_JOIN_DIAGNOSTICS"
-    printf 'KDD_COLUMN_FIDELITY=%s\nKDD_SOURCE_RECOVERY=%s\n' "$KDD_COLUMN_FIDELITY" "$KDD_SOURCE_RECOVERY"
+    printf 'KDD_DOC_BUDGET=%s\nKDD_LOCAL_PERCENT=%s\nKDD_DOC_WINDOW=%s\nKDD_DOC_DEMAND=%s\n' "$KDD_DOC_BUDGET" "$KDD_LOCAL_PERCENT" "$KDD_DOC_WINDOW" "$KDD_DOC_DEMAND"
+    printf 'KDD_COLUMN_FIDELITY=%s\nKDD_SOURCE_RECOVERY=%s\nKDD_DOC_PROFILE=%s\n' "$KDD_COLUMN_FIDELITY" "$KDD_SOURCE_RECOVERY" "$KDD_DOC_PROFILE"
     printf 'KDD_QUALITY_FEATURES=%s\nKDD_REPAIR_LIMIT=%s\n' \
         "${KDD_QUALITY_FEATURES:-}" "${KDD_REPAIR_LIMIT:-0}"
     printf 'KDD_SOLVER_REQUEST_LIMIT=%s\nKDD_MAX_STAGE_REQUESTS=%s\nKDD_TASK_WALL_SECONDS=%s\n' \

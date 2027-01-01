@@ -33,6 +33,10 @@ ASR 使用固定版本的 tiny、medium 权重，存入 `champion/asr_models/`�
 
 `docs/data-integrity.json` 等本机完整性记录由脚本生成。它们不提交到 Git，但不要在整理本地环境时随意删除，否则准备脚本可能重新检查或下载资产。
 
+## 文档核查配置
+
+模块复用 Python 标准库、既有列解析器和 SQLite，无需新服务和依赖。新旧 `.env` 均支持 `KDD_DOC_PROFILE`，未声明时默认 `apply`。可以在单次命令前指定 `audit` 或 `off`。该模式单独影响求解输入，不改变抽取缓存的业务值。详见[说明](DOC_PROFILE.md)。不要用不同配置的已完成预测续跑。
+
 ## API 配置
 
 ```bash
@@ -51,11 +55,14 @@ python scripts/data_agent.py --version
 python scripts/data_agent.py preview
 ~~~
 
-检查 `preview.reasoning_model` 为 `ecnu-max`，`preview.execution_model` 为 `ecnu-plus`。预览只校验配置和输入准备情况。在线预检由统一入口执行并保存在每次实验目录。回放依赖本机历史归档，完整说明见[团队指南](TEAM_GUIDE.md)。
+检查 `preview.doc_profile` 为 `apply`（或本次显式选择的模式），`preview.reasoning_model` 为 `ecnu-max`，`preview.execution_model` 为 `ecnu-plus`。预览只校验配置和输入准备情况。在线预检由统一入口执行并保存在每次实验目录。回放依赖本机历史归档，完整说明见[团队指南](TEAM_GUIDE.md)。
+
+定版预览还应显示 `doc_budget=solver`、`local_percent=apply`、`doc_window=off`、`doc_demand=off`。复用旧环境时检查本机变量，切换策略后另开运行目录。见[预算与回退行为](ADAPTIVE_DOCUMENTS.md)。
 
 ## 无令牌的离线检查
 
 ```bash
+python3 -I -B scripts/verify_alpha.py  # 只复核定版统计，无需准备输入
 unset MODEL_API_KEY
 export KDD_ENV_FILE=.env.example
 python scripts/test_check_model.py  # 模拟预检，安装依赖后即可执行

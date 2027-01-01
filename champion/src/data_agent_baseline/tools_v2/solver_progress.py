@@ -52,6 +52,13 @@ def _normalize_run_error_sig(text: str) -> str:
     return core[:180]
 
 
+def solver_reserve(request_cap: int) -> int:
+    """Lite allowance for reading, editing, running and submitting a solution."""
+    if request_cap >= 8:
+        return min(14, max(4, round(request_cap * 0.2)))
+    return max(2, request_cap // 3)
+
+
 class SolverProgressController:
     """Shared per-task convergence tracker used in *lite* mode across attempts."""
 
@@ -73,11 +80,8 @@ class SolverProgressController:
         self.wall_deadline = wall_deadline
         if reserve_requests is not None:
             self.reserve_requests = max(1, int(reserve_requests))
-        elif self.request_cap >= 8:
-            # Reserve ~20% of budget (capped to [4, 14]) for read/edit/run/commit, never cutting at fixed 15/20.
-            self.reserve_requests = min(14, max(4, round(self.request_cap * 0.2)))
         else:
-            self.reserve_requests = max(2, self.request_cap // 3)
+            self.reserve_requests = solver_reserve(self.request_cap)
         if self.task_wall_cap is not None:
             self.reserve_wall_seconds = min(300.0, max(30.0, self.task_wall_cap * 0.15))
         else:

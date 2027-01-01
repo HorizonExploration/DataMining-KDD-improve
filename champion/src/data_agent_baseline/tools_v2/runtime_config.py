@@ -9,7 +9,7 @@ from typing import Any, Mapping
 
 from dotenv import dotenv_values
 
-from tools_v2.quality_config import DATA_QUALITY_KEYS, DEFAULT_SOLVER_PROMPT, resolve_quality_settings
+from tools_v2.quality_config import DOC_DEFAULTS, DOC_OPTIONS, DATA_QUALITY_DEFAULTS, DATA_QUALITY_KEYS, DEFAULT_SOLVER_PROMPT, resolve_quality_settings
 
 ECNU_REASONING_MODEL = 'ecnu-max'
 ECNU_EXECUTION_MODEL = 'ecnu-plus'
@@ -41,6 +41,7 @@ MANAGED_CONFIG_KEYS = (
     'KDD_SOLVER_PROMPT',
     'KDD_JOIN_DIAGNOSTICS',
     *DATA_QUALITY_KEYS,
+    *DOC_OPTIONS,
     'KDD_REPAIR_LIMIT',
     'KDD_SOLVER_REQUEST_LIMIT',
     'KDD_MAX_STAGE_REQUESTS',
@@ -76,7 +77,8 @@ def fallback_defaults(root: Path) -> dict[str, str]:
         'KDD_QUALITY_FEATURES': '',
         'KDD_SOLVER_PROMPT': DEFAULT_SOLVER_PROMPT,
         'KDD_JOIN_DIAGNOSTICS': '0',
-        **dict.fromkeys(DATA_QUALITY_KEYS, 'off'),
+        **DATA_QUALITY_DEFAULTS,
+        **DOC_DEFAULTS,
         'KDD_REPAIR_LIMIT': '',
         'KDD_SOLVER_REQUEST_LIMIT': '80',
         'KDD_MAX_STAGE_REQUESTS': '0',
@@ -153,6 +155,7 @@ def resolve_runtime_env(
 
     resolved.update(model_routing_config(resolved))
     quality = resolve_quality_settings(resolved)
+    resolved.update({key: quality[field] for key, (field, _) in DOC_OPTIONS.items()})
     resolved.update({key: quality[field] for key, field in DATA_QUALITY_KEYS.items()})
     resolved['KDD_QUALITY_FEATURES'] = quality['features_str']
     resolved['KDD_SOLVER_PROMPT'] = quality['solver_prompt']
@@ -232,6 +235,7 @@ def build_config_preview(env: Mapping[str, str], *, root: Path) -> dict[str, Any
         'document_cache': env['KDD_DOC_CACHE_MODE'],
         'cache_dir': cache_p,
         'quality_mode': quality['mode'],
+        **{field: quality[field] for field, _ in DOC_OPTIONS.values()},
         **{field: quality[field] for field in DATA_QUALITY_KEYS.values()},
         'solver_prompt': quality['solver_prompt'],
         'join_diagnostics': quality['join_diagnostics'],
