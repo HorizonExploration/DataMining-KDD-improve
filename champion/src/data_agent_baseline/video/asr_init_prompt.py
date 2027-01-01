@@ -171,7 +171,7 @@ def write_init_prompt(
         lang = "zh"
     knowledge = _truncate_knowledge(knowledge)
     if client is None:
-        cfg = get_model_config()
+        cfg = get_model_config(role='execution')
         client = OpenAI(
             base_url=qwen_endpoint or cfg["base_url"],
             api_key=cfg["api_key"],
@@ -180,7 +180,7 @@ def write_init_prompt(
             http_client=limit_sync_client(httpx.Client(timeout=QWEN_TIMEOUT)),
         )
     if qwen_model is None:
-        qwen_model = get_model_config()["model_name"]
+        qwen_model = get_model_config(role='execution')["model_name"]
     system = SYSTEM_PROMPT.format(lang_rule=LANG_RULE[lang])
     user = USER_TEMPLATE.format(question=question, knowledge=knowledge,
                                 lang_name=LANG_NAME[lang])

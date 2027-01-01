@@ -5,6 +5,23 @@ import os
 from typing import Mapping
 
 QUALITY_POLICY_VERSION = 'p14-v1'
+DEFAULT_SOLVER_PROMPT = 'p14'
+DATA_QUALITY_KEYS = {
+    'KDD_COLUMN_FIDELITY': 'column_fidelity',
+    'KDD_SOURCE_RECOVERY': 'source_recovery',
+}
+
+
+def resolve_data_quality(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Independent document preprocessing modes, unaffected by the solver preset."""
+    source = os.environ if env is None else env
+    modes = {}
+    for key, field in DATA_QUALITY_KEYS.items():
+        mode = source.get(key, 'off').strip().lower()
+        if mode not in ('off', 'audit', 'apply'):
+            raise ValueError(f'{key} 只接受 off、audit 或 apply')
+        modes[field] = mode
+    return modes
 
 
 def parse_quality_features(raw: str | None) -> tuple[str, ...]:
@@ -17,15 +34,16 @@ def parse_quality_features(raw: str | None) -> tuple[str, ...]:
 def resolve_quality_settings(env: Mapping[str, str] | None = None) -> dict:
     source = os.environ if env is None else env
     features = parse_quality_features(source.get('KDD_QUALITY_FEATURES'))
-    prompt = source.get('KDD_SOLVER_PROMPT', 'champion').strip().lower()
+    prompt = source.get('KDD_SOLVER_PROMPT', DEFAULT_SOLVER_PROMPT).strip().lower()
     diagnostics = source.get('KDD_JOIN_DIAGNOSTICS', '0').strip()
-    if prompt not in ('champion', 'p13', 'p14'):
-        raise ValueError('KDD_SOLVER_PROMPT 只接受 champion、p13 或 p14')
+    if prompt not in ('champion', 'p13', 'p14', 'p17'):
+        raise ValueError('KDD_SOLVER_PROMPT 只接受 champion、p13、p14 或 p17')
     if diagnostics not in ('0', '1'):
         raise ValueError('KDD_JOIN_DIAGNOSTICS 只接受 0 或 1')
     if str(source.get('KDD_REPAIR_LIMIT', '')).strip() not in ('', '0'):
         raise ValueError('自动修正已移除，请清除 KDD_REPAIR_LIMIT 或设为 0')
     return {
+        **resolve_data_quality(source),
         'mode': 'lite' if features else 'b0',
         'features': features,
         'features_str': ','.join(features),

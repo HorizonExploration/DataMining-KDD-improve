@@ -42,36 +42,14 @@ chmod 600 .env
 
 在本机编辑 `.env` 填入 `MODEL_API_KEY`，不要将令牌写入 README、日志、命令历史或提交。默认模板为文本 plus、视频 max，四题并行、请求合计上限二。它们是不同层级的并发参数。
 
-先做非计费预览。`--lite` 在加载 `.env` 前设置运行预设，覆盖方式见[运行说明](加速运行与断点续跑.md)：
+## alpha 无计费预览
 
-```bash
-KDD_SOLVER_PROMPT=p14 KDD_JOIN_DIAGNOSTICS=0 bash scripts/run_tasks.sh --lite --all --dry-run
-```
+~~~bash
+python scripts/data_agent.py --version
+python scripts/data_agent.py preview
+~~~
 
-获得授权并确定请求与时间预算后，再做双路预检。下列命令逐条执行，预检失败或路由未确认时停止。示例题并非全量运行的必经步骤。
-
-```bash
-python scripts/check_model.py
-bash scripts/run_tasks.sh --b0 task_44 --live
-bash scripts/run_tasks.sh --lite task_102 --live
-```
-
-预检验证文本和图像的工具往返及模型路由，不验证剩余额度或完整视频流程。全量前确认额度及缓存目录。
-
-## 全量、日志与评分
-
-```bash
-KDD_SOLVER_PROMPT=p14 KDD_JOIN_DIAGNOSTICS=0 KDD_RUN_TIMEOUT=24h bash scripts/run_tasks.sh --lite --all
-```
-
-保存启动时打印的目录为 `RUN_DIR`。`console.log` 记录进度，`predictions/` 保存原始输出。确认退出码为 0、60 份有效凭据齐全，再对新运行执行原始评分和五组同源回放。不要覆盖已有产物。
-
-```bash
-python scripts/evaluate_run.py "$RUN_DIR"
-python scripts/benchmark_replay.py "$RUN_DIR/ablation" "$RUN_DIR"
-```
-
-只有独立看板和退出后评分器能读 gold，不向 Solver、Refine 或调度决策反馈评分。异常退出时先看[续跑说明](加速运行与断点续跑.md)，不要重写历史归档。
+启动默认读取任务路由配置，文本题使用 ecnu-plus，视频题使用 ecnu-max。预览只校验配置和输入准备情况。在线预检由统一入口执行并保存在每次实验目录。回放依赖本机历史归档，完整说明见[团队指南](TEAM_GUIDE.md)。
 
 ## 无令牌的离线检查
 

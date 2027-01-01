@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'champion/src/data_agent_baseline'))
 from dotenv import dotenv_values
 from tools_v2.artifact_cache import atomic_json, digest_json
+from tools_v2.quality_config import DATA_QUALITY_KEYS
 from tools_v2.run_state import reuse_predictions, run_identity
 
 
@@ -59,11 +60,18 @@ def main():
         'MODEL_VERSION_LABEL', 'KDD_DOC_CACHE_MODE', 'KDD_DOC_CACHE_DIR',
     }
     config = dotenv_values(os.environ.get('KDD_ENV_FILE', ROOT / '.env'))
+    for key in DATA_QUALITY_KEYS:
+        if config.get(key):
+            os.environ.setdefault(key, config[key])
     for key in allowed:
         if config.get(key) or (key == 'MODEL_API_KEY' and key in config):
             os.environ[key] = config[key] or ''
     os.environ.update(MAX_PARALLEL=str(args.parallel), MODEL_MAX_CONCURRENCY=str(args.http_concurrency),
                       KDD_DOC_CACHE_MODE='readwrite')
+    # This migration utility is restricted to the historical single-model run.
+    if os.environ.get('KDD_MODEL_ROUTING', 'auto') not in ('task', 'auto'):
+        raise SystemExit('This continuation cannot migrate to role routing')
+    os.environ['KDD_MODEL_ROUTING'] = 'task'
     if os.environ.get('MODEL_NAME') != 'ecnu-plus':
         raise SystemExit('This continuation is restricted to the current ecnu-plus experiment')
     parent = json.loads((source / 'run_manifest.json').read_text())

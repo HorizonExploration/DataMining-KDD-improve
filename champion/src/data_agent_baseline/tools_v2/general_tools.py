@@ -32,6 +32,7 @@ from pydantic_ai.models import create_async_http_client
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings
 from pydantic_ai.providers.openai import OpenAIProvider
 from tools_v2.model_http import limit_http_client
+from tools_v2.runtime_config import model_routing_config
 
 # ── 本地默认模型配置 (docker 环境由外部环境变量注入, 不使用这些默认值) ──
 DEFAULT_MODEL_API_URLS = os.getenv("DEFAULT_MODEL_API_URLS") or ""
@@ -312,15 +313,23 @@ def _next_base_url() -> str:
         return next(_endpoint_cycle)
 
 
-def get_model_config():
+def get_model_config(*, role: str = 'task'):
+    """Choose per call, never mutate process-wide model names while tasks run."""
     _setup_default_model_env()
-    model_name = os.environ["MODEL_NAME"]
-    video_model = os.environ.get('MODEL_VIDEO_NAME', '').strip()
-    task_id = _current_task_id.get()
-    input_dir = os.environ.get('INPUT_DIR')
-    if video_model and input_dir and task_id.startswith('task_'):
-        if (Path(input_dir) / task_id / 'context/video/briefing.mp4').is_file():
-            model_name = video_model
+    route = model_routing_config(os.environ)
+    if role not in ('task', 'reasoning', 'execution', 'vision'):
+        raise ValueError(f'Unknown model role: {role}')
+    if route['KDD_MODEL_ROUTING'] == 'roles' and role != 'task':
+        # Keep image inputs on the multimodal reasoning route.
+        model_name = route['MODEL_EXECUTION_NAME' if role == 'execution' else 'MODEL_REASONING_NAME']
+    else:
+        model_name = os.environ["MODEL_NAME"]
+        video_model = os.environ.get('MODEL_VIDEO_NAME', '').strip()
+        task_id = _current_task_id.get()
+        input_dir = os.environ.get('INPUT_DIR')
+        if video_model and input_dir and task_id.startswith('task_'):
+            if (Path(input_dir) / task_id / 'context/video/briefing.mp4').is_file():
+                model_name = video_model
     _register_self_hosted_model_price(model_name)
     return {
         "base_url": _next_base_url(),
@@ -361,8 +370,8 @@ def build_model():
     return build_openai_model()[1]
 
 
-def build_openai_model(*, settings=None):
-    config = get_model_config()
+def build_openai_model(*, settings=None, role='reasoning'):
+    config = get_model_config(role=role)
     client = AsyncOpenAI(
         base_url=config["base_url"],
         api_key=config["api_key"],
@@ -392,7 +401,7 @@ def build_model_nothink():
         settings = OpenAIChatModelSettings()
     else:
         raise ValueError('MODEL_THINKING_FORMAT must be legacy/ecnu/deepseek/none')
-    return build_openai_model(settings=settings)[1]
+    return build_openai_model(settings=settings, role='execution')[1]
 
 
 if __name__ == '__main__':

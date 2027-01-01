@@ -490,7 +490,19 @@ async def prepare_doc_tables_async(
     for res, info in extracted:
         db_path = db_dir / f"{info.doc_name.rsplit('.', 1)[0]}.db"
         try:
-            n_rows = _write_struct_to_db(res, db_path)
+            # Apply only to the SQLite projection, after both cache paths converge.
+            from tools_v2.quality_config import resolve_data_quality
+            mode = resolve_data_quality()['source_recovery']
+            db_result = res
+            if mode != 'off':
+                from data_quality.evidence import project
+                try:
+                    candidate, evidence = project(res, doc_dir / info.doc_name, mode)
+                    _save_json(evidence, cache_dir / f"{Path(info.doc_name).stem}.recovery.json")
+                    db_result = candidate
+                except (KeyError, ValueError, TypeError, AttributeError, OSError) as exc:
+                    logger.warning("Document evidence unavailable for {}: {}", info.doc_name, type(exc).__name__)
+            n_rows = _write_struct_to_db(db_result, db_path)
             info.n_rows_after_dedupe = n_rows
             info.db_name = db_path.name
             n_written += 1

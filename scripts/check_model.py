@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / 'champion/src/data_agent_baseline') not in sys.path:
     sys.path.insert(0, str(ROOT / 'champion/src/data_agent_baseline'))
 from tools_v2.artifact_cache import atomic_json
-from tools_v2.runtime_config import build_config_preview, resolve_runtime_env
+from tools_v2.runtime_config import build_config_preview, model_routing_config, resolve_runtime_env
 
 _COLOR_RGB: dict[str, tuple[int, int, int]] = {
     'RED': (255, 0, 0),
@@ -1134,6 +1134,7 @@ def _save_preflight_reports(report: dict[str, Any], *, root: Path = ROOT) -> Pat
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dry-run', action='store_true', help='仅预览将检查的路由模型与能力，不发送真实请求')
+    parser.add_argument('--stdout-only', action='store_true', help='交由调用者保存预检报告')
     args = parser.parse_args(argv)
 
     try:
@@ -1142,8 +1143,11 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(str(err))
 
     api_url = resolved['MODEL_API_URL']
-    text_model = resolved['MODEL_NAME']
-    video_model = resolved.get('MODEL_VIDEO_NAME', '')
+    route = model_routing_config(resolved)
+    # Keep the existing four-request ceiling: one text tool roundtrip on the
+    # executor and one multimodal tool roundtrip on the reasoning model.
+    text_model = route.get('MODEL_EXECUTION_NAME', resolved['MODEL_NAME'])
+    video_model = route.get('MODEL_REASONING_NAME', resolved.get('MODEL_VIDEO_NAME', ''))
     thinking = resolved['MODEL_SOLVER_THINKING']
     route_policy = _route_policy_metadata(_normalize_confirmed_aliases(None))
 
@@ -1213,9 +1217,14 @@ def main(argv: list[str] | None = None) -> int:
             },
         }
 
+    report['model_routing'] = route['KDD_MODEL_ROUTING']
+    if route['KDD_MODEL_ROUTING'] == 'roles':
+        report.update(reasoning_model=video_model, execution_model=text_model)
     report = _safe_report(report, key)
-    saved = _save_preflight_reports(report, root=ROOT)
-    print(json.dumps({**report, 'report_path': str(saved.relative_to(ROOT))}, ensure_ascii=False, indent=2))
+    if not args.stdout_only:
+        saved = _save_preflight_reports(report, root=ROOT)
+        report = {**report, 'report_path': str(saved.relative_to(ROOT))}
+    print(json.dumps(report, ensure_ascii=False, indent=2))
     if report.get('admission_status') != 'PASS':
         if report.get('admission_status') == 'BLOCKED':
             raise SystemExit(

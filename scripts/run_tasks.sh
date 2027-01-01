@@ -4,6 +4,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
 DRY_RUN=0
 REFINE=0
+WITH_FINALIZE=0
 FAST=0
 LIVE=0
 LIVE_SCORE=0
@@ -25,16 +26,18 @@ print_usage() {
   bash scripts/run_tasks.sh --lite --all --name round5 --dry-run # 预览 lite 实验目录与参数（不消耗额度）
 
 选项：
-  --lite             启用收敛控制、执行绑定和结构检查，默认隔离缓存，与 --b0 互斥
-  两种模式独立读取 KDD_SOLVER_PROMPT=champion|p13|p14 和 KDD_JOIN_DIAGNOSTICS=0|1
-  --b0               显式关闭质量开关（兼容原 B0 基线）
+  --lite             按 alpha 单轮预设启用运行保护与隔离缓存，与 --b0 互斥
+  两种模式独立读取 KDD_SOLVER_PROMPT=champion|p13|p14|p17 和 KDD_JOIN_DIAGNOSTICS=0|1
+  文档预处理独立配置 KDD_COLUMN_FIDELITY 和 KDD_SOURCE_RECOVERY，均可选 off|audit|apply，默认 off
+  --b0               关闭 Lite 保护，原始提示另设 KDD_SOLVER_PROMPT=champion
   --all              运行固定公开 60 题
   --focus14          运行第四轮 P9 定向 14 题
   --smoke6           运行 6 题冒烟集
   --name TAG         自定义实验名（如 round4 -> runs/round4_1214_0325_<pid>）
   --live             终端实时滚动显示进度条看板（完整日志同时保存至 console.log）
   --live-score       在看板上实时只读观测总分、官方通过与满分/部分分/零分分布（自动启用 --live）
-  --refine           全量退出后自动执行确定性后处理并输出 raw vs single 对照（仅限 --all）
+  --refine           全量退出后输出 raw 与 single 对照（仅限 --all）
+  --with-finalize    在 single 后另生成 finalized（须同时指定 --all --refine，与提示独立）
   --dry-run          仅预览生效配置与目标目录名，不调用模型
   --fast             提高同配置并发上限
   --resume RUN_DIR   从已有实验目录续跑未完成或校验失败的任务
@@ -57,6 +60,7 @@ while [[ "$#" -gt 0 ]]; do
         --live) LIVE=1; shift ;;
         --live-score) LIVE=1; LIVE_SCORE=1; shift ;;
         --refine) REFINE=1; shift ;;
+        --with-finalize) WITH_FINALIZE=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         --fast) FAST=1; shift ;;
         --resume)
@@ -71,12 +75,15 @@ if [[ -n "$CUSTOM_NAME" && ! "$CUSTOM_NAME" =~ ^[A-Za-z0-9_-]{1,40}$ ]]; then
     echo '--name 仅允许 1~40 位字母、数字、下划线或短横线' >&2
     exit 2
 fi
+if [[ "$WITH_FINALIZE" == 1 && "$REFINE" != 1 ]]; then
+    echo '--with-finalize 需要 --all --refine' >&2
+    exit 2
+fi
 if [[ "$REFINE" == 1 ]]; then
     if [[ "$#" != 1 || "${1:-}" != '--all' ]]; then
         echo '--refine 仅用于 --all 全量评测' >&2
         exit 2
     fi
-    export KDD_RUN_TIMEOUT="${KDD_RUN_TIMEOUT:-24h}"
     export PYTHONUNBUFFERED=1
 fi
 
@@ -89,8 +96,6 @@ if [[ "$PRESET" == 'lite' ]]; then
     export KDD_QUALITY_FEATURES=lite
     export KDD_REPAIR_LIMIT=0
     export KDD_SOLVER_REQUEST_LIMIT="${KDD_SOLVER_REQUEST_LIMIT:-80}"
-    export KDD_TASK_WALL_SECONDS="${KDD_TASK_WALL_SECONDS:-5400}"
-    export KDD_MAX_STAGE_REQUESTS="${KDD_MAX_STAGE_REQUESTS:-0}"
     export MODEL_HTTP_TRANSPORT_RETRIES="${MODEL_HTTP_TRANSPORT_RETRIES:-5}"
     export MODEL_HTTP_429_RETRIES="${MODEL_HTTP_429_RETRIES:-5}"
     export KDD_DOC_CACHE_MODE="${KDD_DOC_CACHE_MODE:-readwrite}"
@@ -134,15 +139,28 @@ if [[ -z "$PRESET" && "$KDD_QUALITY_FEATURES" == lite ]]; then
     PRESET=lite
 fi
 
+# Choose the post-processing case before scoring, independently of the solver.
+REFINE_CASE=''
+REPLAY_ARGS=(--compare-only)
+if [[ "$REFINE" == 1 ]]; then
+    REFINE_CASE=single
+    if [[ "$WITH_FINALIZE" == 1 ]]; then
+        REFINE_CASE=finalized
+        REPLAY_ARGS+=(--with-finalize)
+    fi
+fi
+
 if [[ "$FAST" == 1 ]]; then
     export KDD_DOC_CACHE_MODE=readwrite
     export MODEL_MAX_CONCURRENCY="$(python - <<'PY'
 import os
 from urllib.parse import urlsplit
 host = urlsplit(os.environ['MODEL_API_URL']).hostname
-name = os.environ['MODEL_NAME']
+roles = os.environ['KDD_MODEL_ROUTING'] == 'roles'
+name = os.environ['MODEL_EXECUTION_NAME' if roles else 'MODEL_NAME']
+vision = os.environ['MODEL_REASONING_NAME' if roles else 'MODEL_VIDEO_NAME']
 limit = os.environ['MODEL_MAX_CONCURRENCY']
-if host == 'chat.ecnu.edu.cn' and os.environ.get('MODEL_VIDEO_NAME') == 'ecnu-max':
+if host == 'chat.ecnu.edu.cn' and vision == 'ecnu-max':
     limit = str(min(int(limit), 3))
 elif host == 'chat.ecnu.edu.cn' and name in {'ecnu-plus', 'ecnu-max'}:
     limit = '4' if name == 'ecnu-plus' else '3'
@@ -170,6 +188,8 @@ if [[ "${1:-}" == '--all' && "$#" == 1 ]]; then
     else
         DEFAULT_TIMEOUT=8h
     fi
+    # Full-run identity must match resume and must not depend on post-processing.
+    export KDD_RUN_TIMEOUT="${KDD_RUN_TIMEOUT:-$DEFAULT_TIMEOUT}"
 elif [[ "$#" == 1 && "$1" =~ ^task_[0-9]+(,task_[0-9]+)*$ ]]; then
     IFS=',' read -r -a CHECK_TASK_ARGS <<< "$1"
     declare -A task_seen=()
@@ -226,6 +246,7 @@ PY
 if [[ "$DRY_RUN" == 1 ]]; then
     KDD_FAST_PREVIEW="$FAST" \
     KDD_REFINE_PREVIEW="$REFINE" \
+    KDD_REFINE_CASE="$REFINE_CASE" \
     KDD_RESUME_PREVIEW="$RESUME_FROM" \
     KDD_PRESET_PREVIEW="$PRESET" \
     KDD_TASK_SET_PREVIEW="${TASK_SET_FLAG:-custom}" \
@@ -249,6 +270,8 @@ out = {
     **preview,
     'fast': os.environ['KDD_FAST_PREVIEW'] == '1',
     'refine': os.environ['KDD_REFINE_PREVIEW'] == '1',
+    'refine_case': os.environ['KDD_REFINE_CASE'] or None,
+    'with_finalize': os.environ['KDD_REFINE_CASE'] == 'finalized',
     'live': os.environ['KDD_LIVE_PREVIEW'] == '1',
     'live_score': os.environ['KDD_LIVE_SCORE_PREVIEW'] == '1',
     'resume_from': os.environ['KDD_RESUME_PREVIEW'] or None,
@@ -273,11 +296,15 @@ mkdir -p "$OUTPUT_DIR" "$TEMP_DIR"
 cd "$KDD_ROOT/champion"
 {
     date -Is
-    git rev-parse HEAD
+    git rev-parse HEAD 2>/dev/null || printf 'source-archive\n'
     python --version
     uv --version
     sha256sum uv.lock
     printf 'MODEL_NAME=%s\nMODEL_API_URL=%s\nINPUT_DIR=%s\n' "$MODEL_NAME" "$MODEL_API_URL" "$INPUT_DIR"
+    printf 'KDD_MODEL_ROUTING=%s\nMODEL_VIDEO_NAME=%s\n' "$KDD_MODEL_ROUTING" "$MODEL_VIDEO_NAME"
+    if [[ "$KDD_MODEL_ROUTING" == roles ]]; then
+        printf 'MODEL_REASONING_NAME=%s\nMODEL_EXECUTION_NAME=%s\n' "$MODEL_REASONING_NAME" "$MODEL_EXECUTION_NAME"
+    fi
     printf 'MAX_PARALLEL=%s\nMODEL_MAX_CONCURRENCY=%s\nMODEL_RPM=%s\nMODEL_THINKING_FORMAT=%s\nASR_BACKEND=%s\n' \
         "$MAX_PARALLEL" "$MODEL_MAX_CONCURRENCY" "$MODEL_RPM" "$MODEL_THINKING_FORMAT" "$ASR_BACKEND"
     printf 'MODEL_API_PROFILE=%s\nMODEL_SOLVER_THINKING=%s\nMODEL_VERSION_LABEL=%s\n' \
@@ -287,8 +314,9 @@ cd "$KDD_ROOT/champion"
     printf 'MODEL_HTTP_TRANSPORT_RETRIES=%s\n' "$MODEL_HTTP_TRANSPORT_RETRIES"
     printf 'KDD_DOC_CACHE_MODE=%s\nKDD_DOC_CACHE_DIR=%s\nFAST=%s\nRESUME_FROM=%s\n' \
         "$KDD_DOC_CACHE_MODE" "$KDD_DOC_CACHE_DIR" "$FAST" "$RESUME_FROM"
-    printf 'REFINE=%s\nPRESET=%s\n' "$REFINE" "$PRESET"
+    printf 'REFINE=%s\nREFINE_CASE=%s\nPRESET=%s\n' "$REFINE" "$REFINE_CASE" "$PRESET"
     printf 'KDD_SOLVER_PROMPT=%s\nKDD_JOIN_DIAGNOSTICS=%s\n' "$KDD_SOLVER_PROMPT" "$KDD_JOIN_DIAGNOSTICS"
+    printf 'KDD_COLUMN_FIDELITY=%s\nKDD_SOURCE_RECOVERY=%s\n' "$KDD_COLUMN_FIDELITY" "$KDD_SOURCE_RECOVERY"
     printf 'KDD_QUALITY_FEATURES=%s\nKDD_REPAIR_LIMIT=%s\n' \
         "${KDD_QUALITY_FEATURES:-}" "${KDD_REPAIR_LIMIT:-0}"
     printf 'KDD_SOLVER_REQUEST_LIMIT=%s\nKDD_MAX_STAGE_REQUESTS=%s\nKDD_TASK_WALL_SECONDS=%s\n' \
@@ -348,16 +376,20 @@ fi
 if [[ "$REFINE" == 1 ]]; then
     if [[ "$STATUS" != 0 ]]; then
         echo "推理或完整性检查未通过。下方按 60 题计分，缺失或无凭据的预测计零。" >&2
-        echo "续跑时使用 --resume $RUN_DIR --refine --all" >&2
+        echo "续跑时使用 --resume $RUN_DIR --refine --all ${REPLAY_ARGS[*]:1}" >&2
     fi
     COMPARE_STATUS=0
-    python "$KDD_ROOT/scripts/benchmark_replay.py" --compare-only "$RUN_DIR/comparison" "$RUN_DIR" || COMPARE_STATUS=$?
+    python "$KDD_ROOT/scripts/benchmark_replay.py" "${REPLAY_ARGS[@]}" "$RUN_DIR/comparison" "$RUN_DIR" || COMPARE_STATUS=$?
     if [[ "$STATUS" == 0 ]]; then
         STATUS=$COMPARE_STATUS
     fi
-    [[ -f "$RUN_DIR/comparison/summary.json" ]] || exit "$STATUS"
+    if [[ ! -f "$RUN_DIR/comparison/summary.json" || ! -f "$RUN_DIR/comparison/$REFINE_CASE/evaluation.json" ]]; then
+        echo "精修产物不完整，未确认 $REFINE_CASE 结果" >&2
+        if [[ "$STATUS" == 0 ]]; then STATUS=1; fi
+        exit "$STATUS"
+    fi
     echo "评分汇总 $RUN_DIR/comparison/summary.json"
     echo "逐题对照 $RUN_DIR/comparison/scores.csv"
-    echo "优化预测 $RUN_DIR/comparison/single/predictions"
+    echo "优化预测 $RUN_DIR/comparison/$REFINE_CASE/predictions"
 fi
 exit "$STATUS"

@@ -15,4 +15,9 @@ python scripts/test_refinement.py
 python scripts/test_check_responses.py
 python scripts/test_live_progress.py
 python scripts/test_doc_diagnostics.py
+python scripts/test_data_quality.py
 python scripts/test_p12_lite_and_convergence.py
+python scripts/test_data_agent.py
+python scripts/test_query_transitions.py
+python scripts/selection/test_consensus.py
+python scripts/selection/test_online.py

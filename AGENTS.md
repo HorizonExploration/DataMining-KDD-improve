@@ -20,7 +20,7 @@
 | 恢复会话 | P7 | 从已核实的中断点继续，沿用已明确的范围和预算 |
 | 课程交付 | P8 | 对照课件检查材料、实验和贡献说明 |
 
-**研发目标**　P15 分开验收原始求解与可选的单源 Refine，同时保留 Lite 运行保护、Solver 提示、关联探查与后处理各自的诊断边界。复用历史参照，不重跑全量 B0。禁止恢复语义自动改答或把领域后处理并入在线求解。
+**研发目标**　alpha 使用 scripts/data_agent.py 统一入口，分开验收原始求解、单源 Refine 和按需联合选答，同时保留 Lite 运行保护、Solver 提示、关联探查与后处理各自的诊断边界。复用历史参照，不重跑全量 B0。禁止恢复语义自动改答或把领域后处理并入在线求解。
 
 **判断依据**　先查源码、真实调用路径、运行产物和反例。计划与记忆可能过期。发现重复建设、依赖不合理或更简单的实现时，说明证据、影响和验证办法，按最小可回滚范围调整。优先复用现有工具和已有模型交互。每项重要能力应能单独关闭，便于对照。
 
@@ -41,7 +41,7 @@
 
 | 位置 | 职责 |
 | --- | --- |
-| [scripts/](scripts/) | `run_tasks.sh` 启动实验，`prepare_assets.py` 准备固定版本的数据、ASR 权重和 FFmpeg，`prepare_run.py` 创建实验指纹并校验可复用预测。`monitor_run.py` 查看进度，`resume_current_run.py` 原地续跑，`check_run_outputs.py` 检查产物，`evaluate_run.py` 独立评分。 |
+| [scripts/](scripts/) | data_agent.py 是 alpha 的统一入口，selection/ 管理预算与整表选择，run_tasks.sh 启动单轮实验，`prepare_assets.py` 准备固定版本的数据、ASR 权重和 FFmpeg，`prepare_run.py` 创建实验指纹并校验可复用预测。`monitor_run.py` 查看进度，`resume_current_run.py` 原地续跑，`check_run_outputs.py` 检查产物，`evaluate_run.py` 独立评分。 |
 | [champion/src/data_agent_baseline/zz_agent_v2.py](champion/src/data_agent_baseline/zz_agent_v2.py) | 批量调度和单题主循环。建立任务上下文，执行视频预处理、文档相关性判定与结构化、求解脚手架生成、Agent 工具循环及结果归档。 |
 | [agents_v2/](champion/src/data_agent_baseline/agents_v2/) 和 [tools_v2/](champion/src/data_agent_baseline/tools_v2/) | Solver、相关性判断、工具调用和数据探索。`scaffold_tool.py` 生成 `solver.py`，探索与求解共用 DuckDB SQL。`general_tools.py` 负责模型路由和客户端配置，`model_http.py` 与 `speed_runtime.py` 负责请求统计、限流与 429 退避。 |
 | [doc_tools/](champion/src/data_agent_baseline/doc_tools/)、[video/](champion/src/data_agent_baseline/video/) 和 [asr/](champion/src/data_agent_baseline/asr/) | 文档结构化、视频抽帧及版面识别、语音转写。`tools_v2/artifact_cache.py` 缓存完整成功的文档抽取，`tools_v2/run_state.py` 管理运行身份和完成凭据。 |
@@ -51,7 +51,7 @@
 
 ## 分阶段执行
 
-任务 ID、依赖和进度以 [任务清单](intro-plan/optimize-plan/optimization_backlog.csv) 为索引。从[当前交接](docs/optimization/PROJECT_MEMORY.md)与[实验协议](docs/optimization/S4_EXPERIMENT_PROTOCOL.md)核对 P15 状态。P16 已回退，历史指令不授权新调用。
+任务 ID、依赖和进度以 [任务清单](intro-plan/optimize-plan/optimization_backlog.csv) 为索引。从[当前交接](docs/optimization/PROJECT_MEMORY.md)与[实验协议](docs/optimization/S4_EXPERIMENT_PROTOCOL.md)核对 alpha 状态。P16 已回退，历史指令不授权新调用。
 
 每项任务先定位根因和最小修改范围，设计正常、异常与反例测试，再实现并接入实际调用链。先跑针对性测试，再跑离线回归，核对开关关闭时的行为、额外请求、任务隔离和复用边界。阶段结束执行 P6，按 P7 记录进度。
 

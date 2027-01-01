@@ -9,12 +9,15 @@ from typing import Any, Mapping
 
 from dotenv import dotenv_values
 
-from tools_v2.quality_config import resolve_quality_settings
+from tools_v2.quality_config import DATA_QUALITY_KEYS, DEFAULT_SOLVER_PROMPT, resolve_quality_settings
 
 MANAGED_CONFIG_KEYS = (
     'MODEL_API_URL',
     'MODEL_NAME',
     'MODEL_VIDEO_NAME',
+    'KDD_MODEL_ROUTING',
+    'MODEL_REASONING_NAME',
+    'MODEL_EXECUTION_NAME',
     'MODEL_API_KEY',
     'ASR_BACKEND',
     'MAX_PARALLEL',
@@ -33,6 +36,7 @@ MANAGED_CONFIG_KEYS = (
     'KDD_QUALITY_FEATURES',
     'KDD_SOLVER_PROMPT',
     'KDD_JOIN_DIAGNOSTICS',
+    *DATA_QUALITY_KEYS,
     'KDD_REPAIR_LIMIT',
     'KDD_SOLVER_REQUEST_LIMIT',
     'KDD_MAX_STAGE_REQUESTS',
@@ -47,6 +51,9 @@ def fallback_defaults(root: Path) -> dict[str, str]:
         'MODEL_API_URL': 'https://chat.ecnu.edu.cn/open/api/v1',
         'MODEL_NAME': 'ecnu-plus',
         'MODEL_VIDEO_NAME': '',
+        'KDD_MODEL_ROUTING': 'task',
+        'MODEL_REASONING_NAME': 'ecnu-max',
+        'MODEL_EXECUTION_NAME': 'ecnu-plus',
         'MODEL_API_KEY': '',
         'ASR_BACKEND': 'local',
         'MAX_PARALLEL': '1',
@@ -63,14 +70,44 @@ def fallback_defaults(root: Path) -> dict[str, str]:
         'KDD_DOC_CACHE_MODE': 'off',
         'KDD_DOC_CACHE_DIR': str(root / 'cache/doc_extract'),
         'KDD_QUALITY_FEATURES': '',
-        'KDD_SOLVER_PROMPT': 'champion',
+        'KDD_SOLVER_PROMPT': DEFAULT_SOLVER_PROMPT,
         'KDD_JOIN_DIAGNOSTICS': '0',
+        **dict.fromkeys(DATA_QUALITY_KEYS, 'off'),
         'KDD_REPAIR_LIMIT': '',
         'KDD_SOLVER_REQUEST_LIMIT': '80',
         'KDD_MAX_STAGE_REQUESTS': '0',
         'KDD_TASK_WALL_SECONDS': '',
         'KDD_RUN_TIMEOUT': '',
     }
+
+
+def model_routing_config(env: Mapping[str, str]) -> dict[str, str]:
+    """Resolve role routing once for launch, direct clients and experiment identity."""
+    mode = env.get('KDD_MODEL_ROUTING', 'task').strip()
+    if mode == 'auto':
+        ecnu = (env.get('MODEL_API_PROFILE', 'openai') == 'openai'
+                and env.get('MODEL_NAME') in {'ecnu-plus', 'ecnu-max'}
+                and env.get('MODEL_VIDEO_NAME', '').strip() in {'', 'ecnu-max'})
+        mode = 'roles' if ecnu else 'task'
+    if mode == 'task':
+        return {'KDD_MODEL_ROUTING': 'task'}
+    if mode != 'roles':
+        raise ValueError('KDD_MODEL_ROUTING must be auto, roles or task')
+    reasoning = env.get('MODEL_REASONING_NAME', 'ecnu-max').strip()
+    execution = env.get('MODEL_EXECUTION_NAME', 'ecnu-plus').strip()
+    if not reasoning or not execution:
+        raise ValueError('roles requires MODEL_REASONING_NAME and MODEL_EXECUTION_NAME')
+    if env.get('MODEL_API_PROFILE') == 'deepseek' and {reasoning, execution} & {'ecnu-max', 'ecnu-plus'}:
+        raise ValueError('ECNU role models require MODEL_API_PROFILE=openai')
+    return {'KDD_MODEL_ROUTING': mode, 'MODEL_REASONING_NAME': reasoning,
+            'MODEL_EXECUTION_NAME': execution}
+
+
+def role_label(config: Mapping[str, str]) -> str:
+    """Describe a recorded role pair without reinterpreting old task manifests."""
+    if config.get('KDD_MODEL_ROUTING') != 'roles':
+        return ''
+    return f"reasoning={config['MODEL_REASONING_NAME']}|execution={config['MODEL_EXECUTION_NAME']}"
 
 
 def resolve_runtime_env(
@@ -88,17 +125,31 @@ def resolve_runtime_env(
     cfg_file = Path(env_file) if env_file is not None else Path(caller.get('KDD_ENV_FILE', str(root / '.env')))
     file_vals = dotenv_values(cfg_file) if cfg_file.is_file() else {}
     defaults = fallback_defaults(root)
-
-    resolved: dict[str, str] = {}
+    # A blank video model or quality switch explicitly opts out of the ECNU preset.
+    allow_blank = {'MODEL_API_KEY', 'MODEL_VIDEO_NAME', 'KDD_QUALITY_FEATURES'}
+    overrides: dict[str, str] = {}
     for key in MANAGED_CONFIG_KEYS:
+        value = file_vals.get(key)
         if key in caller:
-            resolved[key] = str(caller[key])
-        elif key in file_vals and file_vals[key] is not None and (file_vals[key] != '' or key == 'MODEL_API_KEY'):
-            resolved[key] = str(file_vals[key])
-        else:
-            resolved[key] = defaults[key]
+            overrides[key] = str(caller[key])
+        elif value is not None and (value or key in allow_blank):
+            overrides[key] = value
 
+    profile = overrides.get('MODEL_API_PROFILE', defaults['MODEL_API_PROFILE'])
+    model = overrides.get('MODEL_NAME', defaults['MODEL_NAME'])
+    ecnu = profile == 'openai' and model in ('ecnu-plus', 'ecnu-max')
+    if ecnu:
+        defaults.update(MODEL_VIDEO_NAME='ecnu-max', KDD_QUALITY_FEATURES='lite')
+    if overrides.get('KDD_QUALITY_FEATURES', defaults['KDD_QUALITY_FEATURES']).strip().lower() == 'lite':
+        defaults.update(KDD_MAX_STAGE_REQUESTS='5000', KDD_TASK_WALL_SECONDS='5400')
+        if ecnu:
+            defaults.update(MAX_PARALLEL='4', MODEL_MAX_CONCURRENCY='2', KDD_DOC_CACHE_MODE='readwrite',
+                            MODEL_THINKING_FORMAT='ecnu', MODEL_SOLVER_THINKING='disabled')
+    resolved = {**defaults, **overrides}
+
+    resolved.update(model_routing_config(resolved))
     quality = resolve_quality_settings(resolved)
+    resolved.update({key: quality[field] for key, field in DATA_QUALITY_KEYS.items()})
     resolved['KDD_QUALITY_FEATURES'] = quality['features_str']
     resolved['KDD_SOLVER_PROMPT'] = quality['solver_prompt']
     resolved['KDD_JOIN_DIAGNOSTICS'] = str(int(quality['join_diagnostics']))
@@ -157,9 +208,13 @@ def build_config_preview(env: Mapping[str, str], *, root: Path) -> dict[str, Any
     cache_p = Path(env['KDD_DOC_CACHE_DIR']).expanduser()
     cache_p = str((cache_p if cache_p.is_absolute() else Path(root).resolve() / cache_p).resolve())
     quality = resolve_quality_settings(env)
+    route = model_routing_config(env)
     return {
-        'model': env['MODEL_NAME'],
-        'video_model': env.get('MODEL_VIDEO_NAME', ''),
+        'model_routing': route['KDD_MODEL_ROUTING'],
+        'reasoning_model': route.get('MODEL_REASONING_NAME'),
+        'execution_model': route.get('MODEL_EXECUTION_NAME'),
+        'model': route.get('MODEL_EXECUTION_NAME', env['MODEL_NAME']),
+        'video_model': route.get('MODEL_REASONING_NAME', env.get('MODEL_VIDEO_NAME', '')),
         'api_url': env['MODEL_API_URL'],
         'api_key_configured': bool(str(env.get('MODEL_API_KEY', '')).strip()),
         'task_parallel': int(env['MAX_PARALLEL']),
@@ -173,6 +228,7 @@ def build_config_preview(env: Mapping[str, str], *, root: Path) -> dict[str, Any
         'document_cache': env['KDD_DOC_CACHE_MODE'],
         'cache_dir': cache_p,
         'quality_mode': quality['mode'],
+        **{field: quality[field] for field in DATA_QUALITY_KEYS.values()},
         'solver_prompt': quality['solver_prompt'],
         'join_diagnostics': quality['join_diagnostics'],
         'quality_features': list(quality['features']),
@@ -180,4 +236,5 @@ def build_config_preview(env: Mapping[str, str], *, root: Path) -> dict[str, Any
         'solver_request_limit': int(env.get('KDD_SOLVER_REQUEST_LIMIT', '80')),
         'max_stage_requests': int(env.get('KDD_MAX_STAGE_REQUESTS', '0') or '0'),
         'task_wall_seconds': env.get('KDD_TASK_WALL_SECONDS', '') or None,
+        'run_timeout': env.get('KDD_RUN_TIMEOUT') or None,
     }

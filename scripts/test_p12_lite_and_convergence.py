@@ -93,7 +93,7 @@ class P12LiteArchitectureTests(unittest.TestCase):
             (task / 'workdir').mkdir()
             schemas = []
             for progress in (None, SolverProgressController(task_id='offline', request_cap=80)):
-                for prompt in ('champion', 'p13', 'p14'):
+                for prompt in ('champion', 'p13', 'p14', 'p17'):
                     for enabled in (False, True):
                         build_solver_agent(task, model=None, progress=progress,
                                            solver_prompt=prompt, join_diagnostics=enabled)
@@ -684,7 +684,7 @@ class P12ConvergenceStaticToolsTests(unittest.IsolatedAsyncioTestCase):
             # L3 check: verify final serialized system instruction sent in HTTP payload has NO conflicts
             sys_msgs = [m['content'] for m in captured_payloads[0]['messages'] if m.get('role') == 'system']
             full_sys = '\n'.join(str(x) for x in sys_msgs)
-            b0_full = build_solver_system_instruction(task_dir)
+            b0_full = build_solver_system_instruction(task_dir, solver_prompt='champion')
             self.assertLess(len(full_sys), len(b0_full))
             for conflict_phrase in (
                 '最终评分忽略列名和行顺序',
@@ -843,7 +843,7 @@ class P12OutputFidelityTests(unittest.TestCase):
             task = Path(tmp)
             (task / 'context').mkdir()
             (task / 'task.json').write_text(json.dumps({'question': '列出满足条件的名称'}), encoding='utf-8')
-            b0_instr = build_solver_system_instruction(task)
+            b0_instr = build_solver_system_instruction(task, solver_prompt='champion')
             self.assertEqual(b0_instr, _SYSTEM_INSTRUCTION_STATIC.format(dir_tree=dt.generate_dir_tree(task)))
             lite_instr = build_solver_system_instruction(task, solver_prompt='p13')
             self.assertIn('默认只输出该目标指标列', lite_instr)
@@ -854,6 +854,7 @@ class P12OutputFidelityTests(unittest.TestCase):
             self.assertLess(len(lite_instr), len(b0_instr))
 
             p14_instr = build_solver_system_instruction(task, solver_prompt='p14')
+            self.assertEqual(build_solver_system_instruction(task), p14_instr)
             self.assertIn('默认只输出该目标指标列', p14_instr)
             self.assertIn('先判断题型, 分三类:', p14_instr)
             self.assertIn('目标总体与关联顺序', p14_instr)

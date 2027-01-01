@@ -1,4 +1,8 @@
-# 实验协议 · P15 联合候选
+# alpha 实验协议与历史冻结记录
+
+当前按[团队指南](../TEAM_GUIDE.md)的预览、回放和在线分阶段验收执行。仅在线同版本的通过记录可用于晋级。离线回放和旧阶段不提供晋级资格。保留历史约定供追溯，下方旧版本的命令和授权已结束。
+
+## 历史 P15 联合候选
 
 原始求解和 Refine 分开验收。`--live-score` 仅预览原始结果。全量退出后可从同一来源按 `dates → evidence → projection` 生成 `single`，不投票、不按得分选版本。Solver 与 Refine 均不得接触 gold。评分仅限独立看板和退出后评测，不参与推理或调度。
 
@@ -83,7 +87,7 @@ P14-08R 已修复[共享日期误拦](../../intro-plan/optimize-plan/P15-预处�
 
 ## 10 全量与退出后验收，须另行授权
 
-独立空缓存和全新目录运行一次冻结候选，公开 60 题、零预测复用。确认退出且无旧产物，再执行 `python scripts/evaluate_run.py "$FULL_RUN"` 和 `python scripts/benchmark_replay.py "$FULL_RUN/ablation" "$FULL_RUN"`。保留原始 `evaluation.json` 和五组 `ablation/scores.csv`、`ablation/summary.json`，对应精修预测在 `ablation/single/predictions/`。若启动时指定 `--all --refine`，退出后另在 `comparison/` 生成两组对照。缺题计零，非零退出或覆盖不足只供诊断。
+独立空缓存和全新目录运行一次冻结候选，公开 60 题、零预测复用。确认退出且无旧产物，再执行 `python scripts/evaluate_run.py "$FULL_RUN"` 和 `python scripts/benchmark_replay.py "$FULL_RUN/ablation" "$FULL_RUN"`。保留原始 `evaluation.json` 和五组 `ablation/scores.csv`、`ablation/summary.json`，对应精修预测在 `ablation/single/predictions/`。若启动时指定 `--all --refine`，退出后另在 `comparison/` 生成 raw 和 single 对照。自 P17-06 起，仅显式加 `--with-finalize` 才同时生成 `finalized`，按同一精修目标线单列报告。`KDD_SOLVER_PROMPT=p17` 只启用查询证据挖掘，`KDD_MODEL_ROUTING=roles` 只切换模型分工。单项对照仅更改一个开关。缺题计零，非零退出或覆盖不足只供诊断。
 
 | 结论 | 需要的证据 |
 |---|---|

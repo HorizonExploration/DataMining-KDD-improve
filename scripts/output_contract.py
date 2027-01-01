@@ -394,6 +394,65 @@ def question_requests_multiple_outputs(question: str) -> bool:
     return False
 
 
+def requests_record_total(question: str, contract: OutputContract) -> bool:
+    """Only additive row counts, never counts of entities, grouped results or multiple outputs."""
+    if (contract.answer_type != 'scalar_count' or contract.granularity != 'scalar'
+            or contract.allow_duplicates is False or contract.top_n or contract.target_columns
+            or question_requests_multiple_outputs(question) or requested_column_semantics(question) - {'count'}):
+        return False
+    if re.search(
+        r'分组|分别|明细|列出|不同|去重|各|每|按|逐|和|及|与|并|、|同时|小计|分项|分布|分列|细分|分类|分开|分年|分月|分季'
+        r'|\b(?:each|per|by|grouped|breakdown|broken\s+down|separately|split|subtotals?|unique|distinct|different|annual|yearly|monthly|'
+        r'and|plus|also|include|including|list|details?)\b', question, re.I,
+    ):
+        return False
+    return bool(re.search(
+        r'(?:记录总数|数据行总数|总记录数)\s*[。？！?!.]?$|\btotal\s+(?:number|count)\s+of\s+(?:records|rows)\b',
+        question, re.I,
+    ))
+
+
+def requests_numeric_amount(question: str, header: str) -> bool:
+    """Require monetary semantics on both sides. Explicit representations and scales win."""
+    if question_requests_multiple_outputs(question) or not re.search(
+        r'\bamounts?\b|金额|总额|价款|费用', question, re.I,
+    ):
+        return False
+    if re.search(
+        r'单位|千分位|币种|货币|符号|字符串|文本|逗号|小数位|[万亿千百]元|美元|人民币|[%％$¥￥€£]'
+        r'|\b(?:units?|currency|currencies|commas?|symbols?|separators?|strings?|text|decimals?|percent|'
+        r'thousands?|millions?|billions?|yuan|dollars?|cny|rmb|usd|eur|gbp)\b',
+        question + ' ' + header, re.I,
+    ):
+        return False
+    words = _split_identifier_words(header)
+    if not words or column_semantic_role(header) != 'other':
+        return False
+    if words[-1] == 'total':
+        words.pop()
+    return bool(words and re.search(
+        r'^(?:amounts?|amt|assets?|liabilities|balance|price|cost|revenue|expenses?|fees?|payments?)$'
+        r'|(?:金额|总额|价款|费用|余额|资产|负债|收入)$', words[-1],
+    ))
+
+
+def requests_polar_answer(question: str, header: str) -> bool:
+    """A single English polar question plus a boolean-like column, without literal labels."""
+    if question_requests_multiple_outputs(question) or re.search(
+        r'\b(?:yes|no|or|why|how|what|when|which|where|who|lowercase|uppercase|case|literal|labels?|'
+        r'explain|answer|respond|return|output|true|false)\b', question, re.I,
+    ):
+        return False
+    aux = r'(?:is|are|was|were|do|does|did|has|have|had|can|could|will|would|should)'
+    if column_semantic_role(header) != 'other':
+        return False
+    return bool(
+        re.fullmatch(rf'\s*(?:(?:for|in|on|given|among|during)\s+[^,?]+,\s*)?{aux}\s+[^?]+\?\s*',
+                     question, re.I)
+        and re.match(rf'^(?:{aux}\b|answer$|result$|flag$)', ' '.join(_split_identifier_words(header)))
+    )
+
+
 def protected_column_indices(
     question: str,
     headers: list[str],

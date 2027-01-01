@@ -27,6 +27,7 @@ from pydantic_deep import create_deep_agent
 import tools_v2.describe_tool
 from agents_v2.duckdb_dialect import DUCKDB_DIALECT_NOTE
 from tools_v2.explore_tool import build_explore_tool
+from tools_v2.quality_config import DEFAULT_SOLVER_PROMPT
 from tools_v2.run_solver_tool import build_run_solver_tool
 from tools_v2.solver_file_tool import build_edit_solver_tool, build_read_solver_tool
 
@@ -174,21 +175,60 @@ _P14_PROMPT_REPLACEMENTS: tuple[tuple[str, str], ...] = (
 )
 
 
-def build_solver_system_instruction(task_dir: Path, *, solver_prompt: str = 'champion') -> str:
+_P17_PROMPT_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    (
+        """若 question 只是 "show/retrieve/check/list 某指标/某数据" 且没有要求日期、名称、ID等辅助字段, 默认只输出该目标指标列, 保留原始行集和空值; 不要擅自过滤NULL、排序、去重或LIMIT. (此"不要去重"适用于"列出某度量/观测值的全部原始记录"场景, 但不适用于"哪些实体符合条件"的实体名单题, 见下方题型判断.)
+  判别去重与否看目标列性质: 目标列是【实体标识】(名称/ID/代码), 例如 question 问 "哪些 X / which X qualify/满足/属于" → 要的是符合条件的实体集合, 同一实体在母表多行重复时必须按实体去重; 目标列是【度量/观测值】(金额/比例/日期/数量...) 例如问 "列出某指标的全部数据" → 每行是独立观测, 重复值真实有效, 不可去重.""",
+        """若只要求列出某指标，默认只输出该目标指标列。题面给出的显式排序、行数和重复要求优先。未另指定时，明细保留原序和空值。
+先在 `result` 完成筛选、分组和排序，再将所需列投影到 `pred_df`。只移除纯计算辅助列，不盲目删列，保留题目要求的标识、分组标签和指标。""",
+    ),
+    (
+        """  1. **列出原始记录/指标** (show/list/retrieve 某指标/某列的全部数据): 输出目标列, 保留原始行集、重复值与 NULL, 不去重/不排序/不过滤.
+  2. **实体名单/成员判定** ("哪些 X / which X qualify/满足/属于...", 要的是符合条件的实体集合): 目标列是实体标识(名称/ID/代码)时, 同一实体在母表多行重复出现, 必须按实体 DISTINCT, 输出去重后的实体名单.
+  3. **聚合/排名/计数/分类判断**: 按聚合粒度计算, 视情况 `WHERE ... IS NOT NULL`.""",
+        """  1. **记录或事件**　按记录列出或排名时保留合法重复，投影后不按展示名再去重。区分记录数 `COUNT(*)` 与非空值数 `COUNT(列)`。
+  2. **主体名单或计数**　按题意用稳定的主体键去重或统计不同主体，避免合并同名异主体。
+  3. **汇总与明细**　区分全局汇总、逐组汇总和明细，不擅自拼接不同粒度的行。题面明确要求同时展示时按指定结构保留。
+- 关联文档抽取表时，依据字段定义核对匹配键、记录归属和期间。键能对上或结果同值，仍要核对字段含义与题意。""",
+    ),
+    (
+        """4. **关键词模糊匹配**: 如 "X-related districts/areas/topics" 应使用 `LIKE '%X%'`, 而不是
+   假设有现成的 county/region/category 字段恰好等于 X.""",
+        """4. **匹配范围** 若字段定义要求匹配精确类别，不擅自合并近似名称、前缀或状态。描述性关键词可按题意使用包含匹配。""",
+    ),
+    (
+        """18. 关键词模糊匹配(如 "X-related districts/areas/topics")用 `LIKE '%X%'`，
+    不要假设有现成字段恰好等于 X。""",
+        """18. 题目要求子串匹配时，可用 `LIKE '%X%'`。精确枚举值用等值条件。""",
+    ),
+)
+
+
+def build_solver_system_instruction(task_dir: Path, *, solver_prompt: str = DEFAULT_SOLVER_PROMPT,
+                                    evidence_kinds: tuple[str, ...] | None = None) -> str:
     """Select the prompt independently of runtime protection."""
-    if solver_prompt not in ('champion', 'p13', 'p14'):
+    if solver_prompt not in ('champion', 'p13', 'p14', 'p17'):
         raise ValueError(f'Unknown solver prompt: {solver_prompt}')
     dir_tree = tools_v2.describe_tool.generate_dir_tree(task_dir)
     text = _SYSTEM_INSTRUCTION_STATIC.format(dir_tree=dir_tree)
-    if solver_prompt in ('p13', 'p14'):
+    if solver_prompt in ('p13', 'p14', 'p17'):
         for old, new in _P13_PROMPT_REPLACEMENTS:
             if old not in text:
                 raise ValueError(f'P13 prompt replacement anchor missing: {old[:60]!r}')
             text = text.replace(old, new, 1)
-    if solver_prompt == 'p14':
+    if solver_prompt in ('p14', 'p17'):
         for old, new in _P14_PROMPT_REPLACEMENTS:
             if old not in text:
                 raise ValueError(f'P14 prompt replacement anchor missing: {old[:60]!r}')
+            text = text.replace(old, new, 1)
+    if solver_prompt == 'p17':
+        sections = (('key_conflict', _P17_PROMPT_REPLACEMENTS[:2]),
+                    ('label_prefix', _P17_PROMPT_REPLACEMENTS[2:]))
+        changes = [pair for kind, rules in sections
+                   if evidence_kinds is None or kind in evidence_kinds for pair in rules]
+        for old, new in changes:
+            if old not in text:
+                raise ValueError(f'P17 prompt replacement anchor missing: {old[:60]!r}')
             text = text.replace(old, new, 1)
     return text
 
@@ -199,8 +239,9 @@ def build_solver_agent(
     model: Any,
     subagent: bool = False,
     progress: Any = None,
-    solver_prompt: str = 'champion',
+    solver_prompt: str = DEFAULT_SOLVER_PROMPT,
     join_diagnostics: bool = False,
+    evidence_kinds: tuple[str, ...] | None = None,
 ) -> Any:
     """为单个任务创建一个新的 solver agent.
 
@@ -212,13 +253,14 @@ def build_solver_agent(
         model: pydantic_ai 模型实例.
         subagent: 是否启用 subagent 能力, 默认关闭.
         progress: 可选运行保护控制器。
-        solver_prompt: champion、p13 或 p14。
+        solver_prompt: champion、p13、p14 或 p17。
         join_diagnostics: 是否在探查结果中附加关联统计。
 
     Returns:
         配置好 system_instruction、工具集、上下文管理器等参数的 deep agent.
     """
-    system_instruction = build_solver_system_instruction(task_dir, solver_prompt=solver_prompt)
+    system_instruction = build_solver_system_instruction(task_dir, solver_prompt=solver_prompt,
+                                                         evidence_kinds=evidence_kinds)
 
     # explore_data: 让 agent 在写 solver.py 前/卡住时直接 SQL 探查 csv/json/sqlite.
     explore_fn = build_explore_tool(task_dir, progress=progress, join_diagnostics=join_diagnostics)

@@ -174,7 +174,7 @@ if general_tools.is_docker():
 else:
     logger.info('local runtime, init model from general_tools defaults/env')
 
-# 注意: MODEL / MODEL_NOTHINK 不再在模块级构造, 而是每个 task 进入
+# 主推理和执行客户端在每个 task 进入
 # process_one_task 时各自构造一次. 这样配合 general_tools._next_base_url 的
 # 多 endpoint round-robin (设 MODEL_API_URLS), 可把不同 task 摊到不同推理机;
 # 单 endpoint (docker 提交端只注入 MODEL_API_URL) 时行为与原来等价.
@@ -381,8 +381,10 @@ async def process_one_task(
 
         # 每个 task 各自构造 model: 配合多 endpoint round-robin 把不同 task 摊到
         # 不同推理机 (单 endpoint 时退化为与模块级单例等价).
-        MODEL = general_tools.build_model()
-        MODEL_NOTHINK = general_tools.build_model_nothink()
+        reasoning_model = general_tools.build_model()
+        execution_model = general_tools.build_model_nothink()
+        logger.info('[{}] reasoning={} execution={}', cur_task_id,
+                    getattr(reasoning_model, 'model_name', '-'), getattr(execution_model, 'model_name', '-'))
 
         # prepare temp dir
         task_temp_dir = temp_dir / cur_task_id
@@ -495,6 +497,8 @@ async def process_one_task(
                 logger.exception('task {} video preprocess failed (skip): {}', cur_task_id, e)
 
         quality_cfg = resolve_quality_settings()
+        effective_prompt = quality_cfg['solver_prompt']
+        evidence_note, evidence_kinds = '', ()
         quality_features = set(quality_cfg['features'])
         lite_progress = None
         if 'lite' in quality_features:
@@ -530,7 +534,7 @@ async def process_one_task(
             try:
                 with timer.stage("doc_relevance"), model_http.model_stage("doc_relevance"):
                     rel = await _await_with_wall(run_doc_relevance_async(
-                        model=MODEL_NOTHINK,
+                        model=execution_model,
                         task_dir=task_dir,
                         question=task_question,
                         knowledge_md=knowledge_md,
@@ -556,8 +560,8 @@ async def process_one_task(
                     doc_prep = await _await_with_wall(prepare_doc_tables_async(
                         task_dir=task_temp_dir,
                         log_dir=task_log_dir,
-                        model_nothink=MODEL_NOTHINK,
-                        model_think=MODEL,  # Phase 5.5 写 transform 是推理任务, 用 think 模型
+                        model_nothink=execution_model,
+                        model_think=reasoning_model,
                         relevant_stems=relevant_stems,
                     ))
                 if doc_prep.db_path is not None:
@@ -596,7 +600,7 @@ async def process_one_task(
             try:
                 with timer.stage("table_relevance"), model_http.model_stage("table_relevance"):
                     trel = await _await_with_wall(run_table_relevance_async(
-                        model=MODEL_NOTHINK,
+                        model=execution_model,
                         task_dir=task_dir,
                         question=task_question,
                         knowledge_md=knowledge_md,
@@ -618,6 +622,22 @@ async def process_one_task(
             except Exception as e:
                 logger.exception('table_relevance failed for {}: {}', cur_task_id, e)
 
+        if not budget_stop_reason and effective_prompt == 'p17':
+            # A missing or unsupported schema must not cause a speculative new prompt.
+            effective_prompt = 'p14'
+            try:
+                from tools_v2.query_evidence import mine_evidence
+                with timer.stage('query_evidence'):
+                    evidence_note, evidence_kinds = await _await_with_wall(asyncio.to_thread(
+                        mine_evidence, task_dir, task_question, knowledge_md))
+                if evidence_note:
+                    effective_prompt = 'p17'
+                    logger.info('[{}] query evidence: {}', cur_task_id, evidence_kinds)
+            except asyncio.TimeoutError:
+                budget_stop_reason = 'wall_clock_exhausted'
+            except Exception as exc:
+                logger.warning('Query evidence unavailable: {}', type(exc).__name__)
+
         if not budget_stop_reason:
             with timer.stage("build_agent"):
                 local_backend = build_workdir_local_backend(task_dir)
@@ -626,8 +646,8 @@ async def process_one_task(
                 # 这样 build_solver_agent 内部能扫描到真实目录结构, 把
                 # 真实目录树注入 system_instruction.
                 agent = build_solver_agent(
-                    task_dir, model=MODEL, progress=lite_progress,
-                    solver_prompt=quality_cfg['solver_prompt'],
+                    task_dir, model=reasoning_model, progress=lite_progress,
+                    solver_prompt=effective_prompt, evidence_kinds=evidence_kinds,
                     join_diagnostics=quality_cfg['join_diagnostics'],
                 )
 
@@ -714,7 +734,7 @@ async def process_one_task(
             + video_result_hint
         )
 
-        context_info = 'You have following context files:\n\n' + desc_str + '\n\n'
+        context_info = 'You have following context files:\n\n' + desc_str + '\n\n' + evidence_note
 
         # doc 抽取的表暴露给 agent (告诉它 context/db/_doc_extracted.db 里有什么,
         # 以及 __line_no/__line_nos 怎么用). 没 doc 时 doc_db_hint 为空字符串.
@@ -726,7 +746,7 @@ async def process_one_task(
 
         scaffold_hint = ""
         if scaffold_path is not None:
-            view_note = "已注册为 DuckDB 视图" if quality_cfg['solver_prompt'] in ('p13', 'p14') else "已加载为 DataFrame"
+            view_note = "已注册为 DuckDB 视图" if effective_prompt in ('p13', 'p14', 'p17') else "已加载为 DataFrame"
             scaffold_hint = (
                 "\n\n注意:`workdir/solver.py` 已经预生成了脚手架代码,"
                 f"包含正确的输入输出路径、所有数据文件的读取逻辑({view_note})、"
@@ -999,6 +1019,8 @@ async def process_one_task(
             },
             'success': commit_result['receipt_eligible'],
             'solver_prompt': quality_cfg['solver_prompt'],
+            'effective_solver_prompt': effective_prompt,
+            'query_evidence_kinds': list(evidence_kinds),
             'solver_evidence': solver_evidence,
             'join_diagnostics': quality_cfg['join_diagnostics'],
             'commit_result': commit_result,

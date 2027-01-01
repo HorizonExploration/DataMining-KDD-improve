@@ -175,6 +175,36 @@ class ProductionMatrixE2ETests(unittest.IsolatedAsyncioTestCase):
             'limits': captured_limits,
         }
 
+    async def test_p17_evidence_gate(self):
+        def handler(directory, instructions, limits):
+            async def solve(**kw):
+                instructions.append(kw['user_input'])
+                _rewrite_solver_query(directory, 'result = run_sql("SELECT entity_id FROM entities")')
+                return 'done'
+            return solve
+
+        from tools_v2.query_evidence import mine_evidence
+        for mode, declared, expected in [(None, True, 'p14'), ('p17', True, 'p17'),
+                                         ('p17', False, 'p14'), ('p14', True, 'p14')]:
+            tid = f't_scope_{mode}_{declared}'
+            question = '请统计状态包含检验完成的工单'
+            context = self._make_base_task(tid, question) / 'context'
+            (context / 'tickets.csv').write_text('status\n检验完成\n检验完成待复审\n')
+            (context / 'knowledge.md').write_text(
+                '| tickets | status | 状态（' + ('' if declared else '不要求') + '精确匹配） |')
+            with patch.dict(os.environ), patch('tools_v2.query_evidence.mine_evidence', wraps=mine_evidence) as mine:
+                os.environ.pop('KDD_SOLVER_PROMPT', None)
+                result = await self._run_prod_task(
+                    tid=tid, question=question, quality_features='lite', handler_factory=handler,
+                    extra_env={'KDD_SOLVER_PROMPT': mode} if mode else None)
+                self.assertEqual(mine.call_count, int(mode == 'p17'))
+            stats = result['stats']
+            self.assertTrue(stats['success'])
+            self.assertEqual(stats['effective_solver_prompt'], expected)
+            self.assertEqual(stats['query_evidence_kinds'], ['label_prefix'] if expected == 'p17' else [])
+            self.assertEqual(len(result['instructions']), 1)
+            self.assertEqual('只读数据核查' in result['instructions'][0], expected == 'p17')
+
     async def test_solver_serialized_ecnu_tools(self):
         requests = []
 
@@ -198,8 +228,9 @@ class ProductionMatrixE2ETests(unittest.IsolatedAsyncioTestCase):
             patch.object(tools, '_register_self_hosted_model_price'),
         ):
             self.addCleanup(tools.set_log_task_id, tools._current_task_id.get())
-            for video in (False, True):
-                tid = f'task_offline_{video}'
+            for mode, video in [('task', False), ('task', True), ('roles', False), ('roles', True)]:
+                os.environ['KDD_MODEL_ROUTING'] = mode
+                tid = f'task_offline_{mode}_{video}'
                 directory = self._make_base_task(tid, 'List entities', with_video=video)
                 (directory / 'workdir').mkdir()
                 tools.set_log_task_id(tid)
@@ -208,7 +239,8 @@ class ProductionMatrixE2ETests(unittest.IsolatedAsyncioTestCase):
                         agent = zz_agent_v2.build_solver_agent(directory, model=tools.build_model())
                         deps = zz_agent_v2.create_default_deps(zz_agent_v2.build_workdir_local_backend(directory))
                         await agent.run('offline', deps=deps)
-        self.assertEqual([body['model'] for body in requests], ['ecnu-plus', 'ecnu-max'])
+        self.assertEqual([body['model'] for body in requests],
+                         ['ecnu-plus', 'ecnu-max', 'ecnu-max', 'ecnu-max'])
         for body in requests:
             functions = {item['function']['name']: item['function'] for item in body['tools']}
             self.assertTrue({'search_conversation_history', 'run_solver', 'explore_data',

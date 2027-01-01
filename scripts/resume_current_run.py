@@ -17,9 +17,9 @@ from dotenv import dotenv_values
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'champion/src/data_agent_baseline'))
 from tools_v2.artifact_cache import atomic_json, digest_json, file_digest
-from tools_v2.quality_config import resolve_quality_settings
+from tools_v2.quality_config import DATA_QUALITY_KEYS, resolve_quality_settings
 from tools_v2.run_state import run_identity, valid_csv
-from tools_v2.runtime_config import MANAGED_CONFIG_KEYS, build_config_preview, resolve_run_timeout, resolve_runtime_env
+from tools_v2.runtime_config import role_label, MANAGED_CONFIG_KEYS, build_config_preview, resolve_run_timeout, resolve_runtime_env
 
 
 def now():
@@ -53,9 +53,10 @@ def import_equivalent_trial(trial, run, identity, fingerprint, reused, history):
         raise ValueError('Pilot source fingerprint differs')
     if old['endpoint_sha256'] != identity['endpoint_sha256'] or old['asr_weights'] != identity['asr_weights']:
         raise ValueError('Pilot endpoint/ASR differs')
-    for key in ('MODEL_API_PROFILE', 'MODEL_THINKING_FORMAT', 'MODEL_SOLVER_THINKING', 'ASR_BACKEND',
+    for key in ('KDD_MODEL_ROUTING', 'MODEL_REASONING_NAME', 'MODEL_EXECUTION_NAME',
+                'MODEL_API_PROFILE', 'MODEL_THINKING_FORMAT', 'MODEL_SOLVER_THINKING', 'ASR_BACKEND',
                 'KDD_QUALITY_FEATURES', 'KDD_REPAIR_LIMIT', 'KDD_QUALITY_POLICY_VERSION',
-                'KDD_SOLVER_PROMPT', 'KDD_JOIN_DIAGNOSTICS'):
+                'KDD_SOLVER_PROMPT', 'KDD_JOIN_DIAGNOSTICS', *DATA_QUALITY_KEYS):
         if old['configuration'].get(key) != identity['configuration'].get(key):
             raise ValueError('Pilot inference or quality settings differ')
     for task in manifest['tasks']:
@@ -63,6 +64,8 @@ def import_equivalent_trial(trial, run, identity, fingerprint, reused, history):
             continue
         video = (ROOT / 'data/input60' / task / 'context/video/briefing.mp4').exists()
         def resolved(config):
+            if config.get('KDD_MODEL_ROUTING') == 'roles':
+                return role_label(config)
             return config.get('MODEL_VIDEO_NAME') if video and config.get('MODEL_VIDEO_NAME') else config['MODEL_NAME']
         if resolved(old['configuration']) != resolved(identity['configuration']) or old['inputs'][task] != identity['inputs'][task]:
             raise ValueError('Pilot resolved model or task input differs')
@@ -96,6 +99,8 @@ def main():
     args = parser.parse_args()
     try:
         resolved = resolve_runtime_env(ROOT, os.environ)
+        default_timeout = '24h' if resolved['KDD_QUALITY_FEATURES'] == 'lite' else '8h'
+        resolved['KDD_RUN_TIMEOUT'] = resolve_run_timeout(resolved['KDD_RUN_TIMEOUT'], default=default_timeout)
     except ValueError as err:
         raise SystemExit(str(err))
     for key in MANAGED_CONFIG_KEYS:
@@ -240,7 +245,7 @@ def main():
     print(f'实验目录：{run}\n已校验复用 {len(reused)} 题，待执行 {len(pending)} 题。', flush=True)
     result_code = 0
     if pending:
-        run_timeout = resolve_run_timeout(os.environ.get('KDD_RUN_TIMEOUT'), default='24h')
+        run_timeout = resolved['KDD_RUN_TIMEOUT']
         child = subprocess.Popen([
             'timeout', run_timeout, sys.executable,
             'src/data_agent_baseline/zz_agent_v2.py', '--only-tasks', ','.join(pending),

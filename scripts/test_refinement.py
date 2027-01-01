@@ -16,6 +16,7 @@ from refine_predictions import (
     dates_with_audit,
     evidence,
     evidence_with_audit,
+    finalize_with_audit,
     generate,
     input_fingerprint,
     projection,
@@ -69,6 +70,96 @@ class RefinementTests(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 2)
         self.assertIn('--all', result.stderr)
+
+    def test_finalize_is_opt_in_after_single(self):
+        from benchmark_replay import build_cases
+        for compact in (False, True):
+            control = build_cases([self.base], compare_only=compact)
+            variants = build_cases([self.base], compare_only=compact, with_finalize=True)
+            self.assertEqual(variants[:-1], control)
+            self.assertEqual(variants[-1], ('finalized', [self.base], control[-1][2] + ['finalize']))
+            self.assertNotIn('finalize', control[-1][2])
+
+    def test_finalize_count_uses_existing_total_and_preserves_input(self):
+        q = '请统计所有门店的交易记录总数。'
+        table = [['渠道', '交易记录数', '季度'], ['线上', '5', 'Q2'],
+                 ['线上', '0', 'Q3'], ['线上', '7', '合计'], ['线上', '2', 'Q1']]
+        for order in ((0, 1, 2), (2, 0, 1)):
+            rows = [[row[i] for i in order] for row in table]
+            original = [row[:] for row in rows]
+            out, reasons, unknown = finalize_with_audit(q, rows)
+            self.assertEqual(out, [['交易记录数'], ['7']])
+            self.assertEqual((reasons, unknown), (['finalize:verified_count_total'], []))
+            self.assertEqual(rows, original)
+            self.assertEqual(finalize_with_audit(q, out), (out, [], []))
+        rows = [['region', 'row_count'], ['West', '6'], ['East', '4'], ['Grand Total', '10']]
+        self.assertEqual(finalize_with_audit('What is the total number of rows?', rows)[0],
+                         [['row_count'], ['10']])
+
+    def test_finalize_count_refuses_ambiguous_grain_or_evidence(self):
+        t = [['地区', '记录数'], ['甲', '3'], ['乙', '5'], ['总计', '8']]
+        for question in ('每个地区的记录总数', '逐年统计记录总数', '记录总数和平均金额',
+                         '记录总数，另列明细', '统计不同客户的记录总数', '去重后的记录总数',
+                         '各区域记录总数及总计', '原样返回记录总数', '列出前两条记录总数',
+                         'Total number of records by store?', 'Total number of records and breakdown?',
+                         'Total number of records broken down across departments?',
+                         'Show the total number of records for two stores separately.',
+                         'Total number of unique records?', '银行总数', 'How many years are covered?'):
+            with self.subTest(question=question):
+                self.assertEqual(finalize_with_audit(question, t)[0], t)
+        for rows in (t[:-1], t + [t[-1]], t[:2] + t[-1:], t[:2] + [['甲', '5'], t[-1]],
+                     t[:2] + [['乙小计', '5'], t[-1]], t[:2] + [['', '5'], t[-1]],
+                     t[:-1] + [['总计', '9']], t[:-1] + [['总计']], t[0:1] + [['甲', '03']] + t[2:],
+                     [['地区', '金额']] + t[1:], [['地区', 'discount']] + t[1:],
+                     [['地区', '金额总数']] + t[1:], [['地区', 'count%']] + t[1:],
+                     [r + [v] for r, v in zip(t, ['渠道', 'A', 'B', 'A'])],
+                     [r + [v] for r, v in zip(t, ['次数', '1', '1', '1'])]):
+            with self.subTest(rows=rows):
+                self.assertEqual(finalize_with_audit('统计记录总数', rows)[0], rows)
+
+    def test_finalize_amount_is_lossless_and_column_atomic(self):
+        q = 'List the invoice amounts in source order.'
+        t = [['invoice_amount'], ['-4,200.00 USD'], [''], ['9.80 USD'], ['-4,200.00 USD'],
+             ['9,007,199,254,740,993.01 USD']]
+        out, reasons, _ = finalize_with_audit(q, t)
+        self.assertEqual(out, [['invoice_amount'], ['-4200.00'], [''], ['9.80'], ['-4200.00'],
+                               ['9007199254740993.01']])
+        self.assertEqual(reasons, ['finalize:currency_to_number'])
+        self.assertEqual(t[1][0], '-4,200.00 USD')
+        self.assertEqual(finalize_with_audit(q, out), (out, [], []))
+        self.assertEqual(finalize_with_audit('列出缴费金额', [['缴费金额'], ['8,005元']])[0][1], ['8005'])
+        for value in ('NA', '02元', '45元', '6.00 EUR', '0,009 USD', '1,2 USD', '1.000,00 USD',
+                      '1,000万元', '12%', '7', 'USD 2', '0005 USD', '3e4 USD'):
+            rows = t + [[value]]
+            self.assertEqual(finalize_with_audit(q, rows)[0], rows, value)
+        for header in ('record_id', 'amount_code', 'amount_pct', 'amount_text', 'rate', '金额（万元）'):
+            rows = [[header]] + t[1:]
+            self.assertEqual(finalize_with_audit(q, rows)[0], rows, header)
+        for request in ('Keep commas.', 'Include currency symbols.', 'Use the original format.',
+                        'In millions.', 'Exactly as displayed.', 'As they appear.', 'In text form.', '保留单位', '保留千分位', '单位为万元'):
+            self.assertEqual(finalize_with_audit(q + ' ' + request, t)[0], t, request)
+        for rows in ([['amount'], ['1,230万元']], [['amount'], ['1,230']], [['amount'], ['NA']],
+                     [['amount', 'code'], ['1,230元', '001']], [['amount'], ['1,230元'], []]):
+            self.assertEqual(finalize_with_audit(q, rows)[0], rows)
+
+    def test_finalize_polar_only_no_boolean_inference(self):
+        q = 'For this order, was the delivery late?'
+        for value, expected in [('YES', 'Yes'), ('no', 'No'), ('yEs', 'Yes')]:
+            t = [['was_late'], [value]]
+            out, reasons, _ = finalize_with_audit(q, t)
+            self.assertEqual(out, [['was_late'], [expected]])
+            self.assertEqual(reasons, ['finalize:polar_case'])
+            self.assertEqual(finalize_with_audit(q, out), (out, [], []))
+        t = [['is_open'], ['yes']]
+        for request in ('List these labels.', 'Is it open? Answer in lowercase.', 'Is it open (yes/no)?',
+                        'Was the literal value "yes"?', 'Is it open? Return verbatim.', 'Is it open and why?',
+                        'Is it open and what time?', 'Is it "Y" or "N"?'):
+            self.assertEqual(finalize_with_audit(request, t)[0], t, request)
+        for rows in (t + [['no']], [['code'], ['yes']], [['is_valid_id'], ['yes']],
+                     [['was_late'], ['true']], [['was_late'], ['1']],
+                     [['was_late'], ['NA']], [['was_late'], ['']], [['was_late', 'why'], ['yes', 'snow']]):
+            self.assertEqual(finalize_with_audit(q, rows)[0], rows)
+        self.assertEqual(classify_rule_category('finalize:polar_case'), 'generic')
 
     def test_date_scope(self):
         rows = [['end_date', 'label'], ['2024-02-29', '2024-02-29'], ['2024-02-31', ''],

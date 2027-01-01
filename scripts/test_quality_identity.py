@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / 'champion/src/data_agent_baseline'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 
 from tools_v2.artifact_cache import atomic_json, digest_json, document_identity, file_digest
-from tools_v2.quality_config import parse_quality_features, resolve_quality_settings
+from tools_v2.quality_config import parse_quality_features, resolve_data_quality, resolve_quality_settings
 from tools_v2.run_state import reuse_predictions, run_identity, write_completion
 import resume_current_run
 
@@ -40,10 +40,105 @@ class QualityIdentityTests(unittest.TestCase):
         self.assertEqual(off['features_str'], '')
         self.assertEqual(off['repair_limit'], 0)
 
+    def test_p20_modes_and_config_precedence(self):
+        from tools_v2.runtime_config import resolve_runtime_env
+        off = {'column_fidelity': 'off', 'source_recovery': 'off'}
+        self.assertEqual(resolve_data_quality({}), off)
+        for key in ('KDD_COLUMN_FIDELITY', 'KDD_SOURCE_RECOVERY'):
+            for value in ('enabled', '1', 'audit,apply', ''):
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
+                    resolve_data_quality({key: value})
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / '.env').write_text('KDD_COLUMN_FIDELITY=apply\nKDD_SOURCE_RECOVERY=AUDIT\n')
+            for preset in ('', 'lite'):
+                env = resolve_runtime_env(root, {'KDD_COLUMN_FIDELITY': ' Off ', 'KDD_QUALITY_FEATURES': preset})
+                self.assertEqual(env['KDD_COLUMN_FIDELITY'], 'off')
+                self.assertEqual(env['KDD_SOURCE_RECOVERY'], 'audit')
+                self.assertEqual(env['KDD_QUALITY_FEATURES'], preset)
+
+    def test_p20_identity_and_resume_isolation(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'data').mkdir()
+            (root / 'data/public_reference_tasks.json').write_text('{"task_ids":[]}')
+            trial = root / 'model_trials/t1'
+            trial.mkdir(parents=True)
+            fingerprints = set()
+            # Keep inputs and source fixed to isolate only the modes.
+            with patch('tools_v2.run_state.file_digest', return_value='fixed'):
+                for column in ('off', 'audit', 'apply'):
+                    for recovery in ('off', 'audit', 'apply'):
+                        env = dict(KDD_COLUMN_FIDELITY=column, KDD_SOURCE_RECOVERY=recovery, ASR_BACKEND='mock')
+                        with patch.dict(os.environ, env, clear=True):
+                            ident = run_identity(root)
+                        for key, expected in env.items():
+                            self.assertEqual(ident['configuration'][key], expected)
+                        fingerprint = digest_json(ident)
+                        fingerprints.add(fingerprint)
+                        if column == recovery == 'off':
+                            atomic_json(trial / 'run_manifest.json', {
+                                'identity': ident, 'identity_sha256': fingerprint, 'tasks': []})
+                        else:
+                            with self.assertRaises(ValueError):
+                                reuse_predictions(root / 'new', trial, ident, [])
+                            with self.assertRaisesRegex(ValueError, 'quality settings differ'):
+                                resume_current_run.import_equivalent_trial(trial, root, ident, fingerprint, [], root)
+            self.assertEqual(len(fingerprints), 9)
+
+    def test_retired_prompts_are_rejected(self):
+        for prompt in ('p24_prompt', 'p24'):
+            with self.subTest(prompt=prompt), self.assertRaises(ValueError):
+                resolve_quality_settings({'KDD_SOLVER_PROMPT': prompt})
+
+    def test_p17_contribution_evidence(self):
+        from tools_v2.query_evidence import mine_evidence
+        from tools_v2.explore_tool import _state_cache
+        from agents_v2.solver_agent import build_solver_system_instruction
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            context = root / 'context'
+            context.mkdir()
+            (root / 'workdir').mkdir()
+            (context / 'members.csv').write_text('pk,city\n1,A\n2,B\n3,D\n4,E\n')
+            (context / 'orders.csv').write_text('pk,city\n1,C\n1,C\n2,B\n3,Y\n3,Z\n4,\n5,H\n,I\n')
+            (context / 'tickets.csv').write_text('status\n检验完成\n检验完成\n检验完成待复审\n检验完成已撤销\n')
+            knowledge = '| members | pk | primary key |\n| members | city | preferred city |\n| orders | pk | references members |\n'
+            question = 'Prefer the shipping city in case of conflicts'
+            self.assertEqual(mine_evidence(root, question, knowledge.replace('members | pk | primary key','members | pk | not a primary key')), ('', ()))
+            self.assertEqual(mine_evidence(root, question, knowledge.replace('references members','references exmembers')), ('', ()))
+            self.assertEqual(mine_evidence(root, 'List cities', knowledge), ('', ()))
+            note, kinds = mine_evidence(root, question, knowledge)
+            join_doc = knowledge.replace('primary key', '业务主键，可用于跨表关联')
+            self.assertEqual(mine_evidence(root, question, join_doc), (note, kinds))
+            not_owner = knowledge.replace('primary key', '关联其他表的主键')
+            self.assertEqual(mine_evidence(root, question, not_owner), ('', ()))
+            self.assertEqual(kinds, ('key_conflict',))
+            for marker in ['非空键 5 个', '共有 4 个', '2 个中有 1 个不同', '2/7']:
+                self.assertIn(marker, note)
+            state = _state_cache[str(root)]
+            self.addCleanup(_state_cache.pop, str(root), None)
+            self.addCleanup(state.conn.close)
+            self.assertEqual(state.conn.execute('select count(*) from orders').fetchone()[0], 8)
+            doc = '2:XY|| tickets | status | 状态精确匹配 |'
+            note, kinds = mine_evidence(root, '状态为检验完成', doc)
+            self.assertEqual(kinds, ('label_prefix',))
+            self.assertIn("'检验完成'(2)", note)
+            self.assertIn("'检验完成已撤销'(1)", note)
+            self.assertEqual(mine_evidence(root, '统计日期', doc), ('', ()))
+            p14 = build_solver_system_instruction(root, solver_prompt='p14')
+            literal = build_solver_system_instruction(root, solver_prompt='p17', evidence_kinds=('label_prefix',))
+            key = build_solver_system_instruction(root, solver_prompt='p17', evidence_kinds=('key_conflict',))
+            self.assertEqual(p14, build_solver_system_instruction(root, solver_prompt='p17', evidence_kinds=()))
+            self.assertIn('精确类别', literal)
+            self.assertNotIn('不盲目删列', literal)
+            self.assertIn('合法重复', key)
+            self.assertNotIn('精确类别', key)
+
     def test_p14_orthogonal_settings_and_identity(self):
         identities = set()
         for mode in ('', 'lite'):
-            for prompt in ('champion', 'p13', 'p14'):
+            for prompt in ('champion', 'p13', 'p14', 'p17'):
                 for diagnostics in ('0', '1'):
                     settings = dict(KDD_QUALITY_FEATURES=mode, KDD_SOLVER_PROMPT=prompt,
                                     KDD_JOIN_DIAGNOSTICS=diagnostics, ASR_BACKEND='mock')
@@ -52,7 +147,7 @@ class QualityIdentityTests(unittest.TestCase):
                     for key, expected in settings.items():
                         self.assertEqual(identity['configuration'][key], expected)
                     identities.add(digest_json(identity))
-        self.assertEqual(len(identities), 12)
+        self.assertEqual(len(identities), 16)
         for invalid in ({'KDD_SOLVER_PROMPT': 'lite'}, {'KDD_SOLVER_PROMPT': 'p15'}, {'KDD_JOIN_DIAGNOSTICS': '2'}):
             with self.assertRaises(ValueError):
                 resolve_quality_settings(invalid)
@@ -189,6 +284,8 @@ class QualityIdentityTests(unittest.TestCase):
             os.environ,
             KDD_SOLVER_PROMPT='p14',
             KDD_JOIN_DIAGNOSTICS='1',
+            KDD_COLUMN_FIDELITY='apply',
+            KDD_SOURCE_RECOVERY='audit',
             KDD_ENV_FILE=str(ROOT / '.env.example'),
             MODEL_NAME='offline-test',
             KDD_DOC_CACHE_MODE='off',
@@ -214,7 +311,7 @@ class QualityIdentityTests(unittest.TestCase):
             'model', 'video_model', 'api_url', 'solver_thinking', 'profile',
             'nothink_format', 'task_parallel', 'request_concurrency',
             'document_cache', 'quality_features', 'repair_limit',
-            'solver_prompt', 'join_diagnostics',
+            'solver_prompt', 'join_diagnostics', 'column_fidelity', 'source_recovery',
             'solver_request_limit', 'max_stage_requests',
         ):
             self.assertEqual(d_chk[k], d_run[k], f'mismatch on {k} between check_model & run_tasks')
@@ -222,6 +319,29 @@ class QualityIdentityTests(unittest.TestCase):
         self.assertEqual(d_chk['text_model'], 'offline-test')
         self.assertEqual(d_chk['solver_prompt'], 'p14')
         self.assertIs(d_chk['join_diagnostics'], True)
+        self.assertEqual(d_chk['column_fidelity'], 'apply')
+        self.assertEqual(d_chk['source_recovery'], 'audit')
+
+    def test_default_p15_across_launch_preflight_and_resume(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as td:
+            env = {k: v for k, v in os.environ.items() if not k.startswith(('KDD_', 'MODEL_'))}
+            env.pop('MAX_PARALLEL', None)
+            env['KDD_ENV_FILE'] = str(Path(td) / 'absent.env')
+            for command in (['bash', 'scripts/run_tasks.sh', '--all'],
+                            [sys.executable, 'scripts/check_model.py'],
+                            [sys.executable, 'scripts/resume_current_run.py', 'runs/nonexistent_preview']):
+                with self.subTest(command=command):
+                    result = subprocess.run([*command, '--dry-run'], cwd=ROOT, env=env,
+                                            text=True, capture_output=True, check=True)
+                    cfg = json.loads(result.stdout)
+                    for k, v in {'model_routing': 'task', 'model': 'ecnu-plus', 'video_model': 'ecnu-max',
+                                 'solver_prompt': 'p14', 'quality_mode': 'lite', 'join_diagnostics': False,
+                                 'column_fidelity': 'off', 'source_recovery': 'off',
+                                 'max_stage_requests': 5000, 'task_parallel': 4, 'request_concurrency': 2}.items():
+                        self.assertEqual(cfg[k], v, k)
+                    if command[1] != 'scripts/check_model.py':
+                        self.assertEqual(cfg['run_timeout'], '24h')
 
     def test_c2_resume_timeout_resolution_and_local_subprocess(self):
         import subprocess

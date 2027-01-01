@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from refine_predictions import ROOT, STAGES, generate
+from refine_predictions import DEFAULT_STAGES, ROOT, generate
 
 
 def evaluate(path: Path) -> tuple[dict[str, float], dict[str, int], dict[str, Any]]:
@@ -28,16 +28,20 @@ def compare_cases(run: Path) -> list[tuple[str, list[Path], list[str]]]:
     return [('raw', [run], []), ('single', [run], ['dates', 'evidence', 'projection'])]
 
 
-def build_cases(runs: list[Path], *, compare_only: bool) -> list[tuple[str, list[Path], list[str]]]:
+def build_cases(
+    runs: list[Path], *, compare_only: bool, with_finalize: bool = False,
+) -> list[tuple[str, list[Path], list[str]]]:
     cases = compare_cases(runs[0])
     single = cases[-1][2]
     if not compare_only:
         cases[1:1] = [(stage, runs[:1], [stage]) for stage in ('dates', 'projection', 'evidence')]
+    if with_finalize:
+        cases.append(('finalized', runs[:1], single + ['finalize']))
     if len(runs) > 1:
         cases.extend([
             ('vote', runs, single + ['vote']),
-            ('ensemble', runs, list(STAGES)),
-            ('without_reference', runs[1:], list(STAGES)),
+            ('ensemble', runs, list(DEFAULT_STAGES)),
+            ('without_reference', runs[1:], list(DEFAULT_STAGES)),
         ])
     for i, run in enumerate(runs[1:], 1):
         cases.extend([(f'raw_{i}', [run], []), (f'single_{i}', [run], single)])
@@ -51,6 +55,8 @@ def main(argv: list[str] | None = None) -> int:
         action='store_true',
         help='Compare verified predictions and refinement from exactly one full run',
     )
+    parser.add_argument('--with-finalize', action='store_true',
+                        help='Also evaluate optional output normalization against single on the first run')
     parser.add_argument('output', type=Path)
     parser.add_argument('runs', type=Path, nargs='+', help='Reference first, remaining sources in fixed order')
     args = parser.parse_args(argv)
@@ -59,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error('--compare-only accepts exactly one source run')
     args.output.mkdir(parents=True, exist_ok=False)
 
-    cases = build_cases(runs, compare_only=args.compare_only)
+    cases = build_cases(runs, compare_only=args.compare_only, with_finalize=args.with_finalize)
     replay_infos: dict[str, dict[str, Any]] = {}
     fingerprints = {}
     for name, sources, stages in cases:
@@ -74,6 +80,8 @@ def main(argv: list[str] | None = None) -> int:
         course, official, eval_report = evaluate(args.output / name)
         scores[name] = (course, official)
         base_key = 'raw' + name[6:] if name.startswith('single_') else 'raw'
+        if name == 'finalized':
+            base_key = 'single'
         base = scores[base_key][0]
         replay = replay_infos[name]
         tasks_audit = replay.get('tasks') or {}
@@ -81,12 +89,17 @@ def main(argv: list[str] | None = None) -> int:
         if eval_report['prediction_hashes'] != expected:
             raise ValueError(f'Evaluation differs from generated predictions: {name}')
         changed_ids = [tid for tid, info in tasks_audit.items() if info and info.get('changed')]
+        if name == 'finalized':
+            previous = replay_infos[base_key]['tasks']
+            changed_ids = [tid for tid, info in tasks_audit.items()
+                           if info and info['sha256'] != previous[tid]['sha256']]
         improved_ids = [k for k in base if course[k] > base[k] + 1e-9]
         regressed_ids = [k for k in base if course[k] < base[k] - 1e-9]
         same_score_changed = [tid for tid in changed_ids if abs(course[tid] - base[tid]) <= 1e-9]
         src_meta = (replay.get('source_runs') or [{}])[0]
         row = {
             'case': name,
+            **({'compared_to': base_key} if args.with_finalize else {}),
             'coverage': sum(1 for _ in (args.output / name).glob('predictions/*/prediction.csv')),
             'course': round(100 * sum(course.values()) / len(course), 4),
             'passed': sum(official.values()),
@@ -110,13 +123,17 @@ def main(argv: list[str] | None = None) -> int:
         summary.append(row)
 
     if args.compare_only:
-        raw, refined = summary
+        raw, refined = summary[:2]
         count = len(scores['raw'][0])
         print(
             f"有效预测 {raw['coverage']}/{count}，课程分 {raw['course']:.4f} → {refined['course']:.4f}，"
             f"官方通过 {raw['passed']} → {refined['passed']}，"
             f"{refined['improved']} 题提分，{refined['regressed']} 题降分"
         )
+        if args.with_finalize:
+            final = summary[2]
+            print(f"追加 finalize 后课程分 {final['course']:.4f}，官方通过 {final['passed']}，"
+                  f"相对 single 有 {final['improved']} 题提分，{final['regressed']} 题降分")
     (args.output / 'summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding='utf-8')
     with (args.output / 'scores.csv').open('w', newline='', encoding='utf-8') as f:
         writer = csv.writer(f)

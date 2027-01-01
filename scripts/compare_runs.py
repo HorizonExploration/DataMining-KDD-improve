@@ -18,7 +18,9 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'champion/src/data_agent_baseline'))
+from tools_v2.quality_config import DATA_QUALITY_KEYS, resolve_data_quality
 from tools_v2.run_state import read_verified_prediction
+from tools_v2.runtime_config import role_label
 
 COMPARISON_COLUMNS = [
     'task_id',
@@ -132,7 +134,9 @@ def _task_runtime_info(run_dir: Path, task_id: str, meta: dict[str, Any]) -> dic
 
     # Determine effective model from configuration when available
     model_name = ''
-    if cfg:
+    if cfg.get('KDD_MODEL_ROUTING') == 'roles':
+        model_name = role_label(cfg)
+    elif cfg:
         model_name = cfg.get('MODEL_NAME', '')
         video_model = cfg.get('MODEL_VIDEO_NAME', '')
         if video_model and model_name:
@@ -381,8 +385,17 @@ def _validate_manifest_complete(label: str, man: Any, public_set: set[str], eval
         empty_req = [k for k in REQUIRED_NONEMPTY_CFG_KEYS if not str(cfg.get(k, '')).strip()]
         if missing_keys or empty_req:
             reasons.append(f'{label}_incomplete_configuration:{",".join(sorted(set(missing_keys + empty_req)))}')
-        if cfg.get('KDD_SOLVER_PROMPT') not in ('champion', 'p13', 'p14') or cfg.get('KDD_JOIN_DIAGNOSTICS') not in ('0', '1'):
+        # Accept retired prompts only when comparing historical runs.
+        if cfg.get('KDD_SOLVER_PROMPT') not in ('champion', 'p13', 'p14', 'p17', 'p24_prompt', 'p24') or cfg.get('KDD_JOIN_DIAGNOSTICS') not in ('0', '1'):
             reasons.append(f'{label}_invalid_solver_settings')
+        # Legacy manifests predate these switches. New ones must contain both canonical modes.
+        if DATA_QUALITY_KEYS.keys() & cfg.keys():
+            try:
+                modes = resolve_data_quality(cfg)
+                if any(cfg.get(key) != modes[field] for key, field in DATA_QUALITY_KEYS.items()):
+                    reasons.append(f'{label}_incomplete_data_quality_settings')
+            except (AttributeError, ValueError):
+                reasons.append(f'{label}_invalid_data_quality_settings')
         if str(cfg.get('ASR_BACKEND', '')).strip() == 'local':
             asr = ident.get('asr_weights')
             if not isinstance(asr, dict) or not asr or not all(isinstance(v, str) and bool(v) for v in asr.values()):
@@ -515,7 +528,8 @@ def _build_comparability(base_dir: Path, cand_dir: Path, base_eval: dict, cand_e
 
         b_cfg = b_id.get('configuration', {}) if isinstance(b_id.get('configuration'), dict) else {}
         c_cfg = c_id.get('configuration', {}) if isinstance(c_id.get('configuration'), dict) else {}
-        quality_keys = {'KDD_QUALITY_FEATURES', 'KDD_REPAIR_LIMIT', 'KDD_SOLVER_PROMPT', 'KDD_JOIN_DIAGNOSTICS'}
+        quality_keys = {'KDD_QUALITY_FEATURES', 'KDD_REPAIR_LIMIT', 'KDD_SOLVER_PROMPT', 'KDD_JOIN_DIAGNOSTICS',
+                        *DATA_QUALITY_KEYS}
         for key in sorted(set(b_cfg) | set(c_cfg)):
             if b_cfg.get(key) != c_cfg.get(key):
                 diff = {'base': b_cfg.get(key), 'cand': c_cfg.get(key)}

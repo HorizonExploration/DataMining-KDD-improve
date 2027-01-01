@@ -23,7 +23,7 @@ from tools_v2.speed_runtime import limit_sync_client
 
 from tools_v2.general_tools import get_model_config
 
-_MODEL_CONFIG = get_model_config()
+_MODEL_CONFIG = get_model_config(role='vision')
 BASE_URL = _MODEL_CONFIG["base_url"]
 API_KEY = _MODEL_CONFIG["api_key"]
 MODEL = _MODEL_CONFIG["model_name"]
@@ -118,7 +118,7 @@ def _call(client: OpenAI, img_path: Path, prompt: str = HICCUP_PROMPT,
     resp = None
     for _ in range(max_retries + 1):
         resp = client.chat.completions.create(
-            model=get_model_config()['model_name'],
+            model=get_model_config(role='vision')['model_name'],
             messages=messages,
             temperature=0.3,
             max_tokens=max_tokens,

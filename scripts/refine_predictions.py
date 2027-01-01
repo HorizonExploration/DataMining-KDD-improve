@@ -40,10 +40,14 @@ from output_contract import (
     protected_column_indices,
     question_requests_multiple_outputs,
     requested_column_semantics,
+    requests_numeric_amount,
+    requests_polar_answer,
+    requests_record_total,
 )
 
-STAGES = ('dates', 'projection', 'evidence', 'vote', 'video')
-REFINEMENT_POLICY_VERSION = 'p13'
+DEFAULT_STAGES = ('dates', 'projection', 'evidence', 'vote', 'video')
+STAGES = (*DEFAULT_STAGES, 'finalize')
+REFINEMENT_POLICY_VERSION = 'p17-03'
 REFINEMENT_SCHEMA_VERSION = 3
 
 GENERIC_RULES: tuple[str, ...] = (
@@ -51,6 +55,9 @@ GENERIC_RULES: tuple[str, ...] = (
     'dates:midnight_normalized',
     'projection:unique_record_id_to_scalar_count',
     'projection:drop_unrequested_helpers',
+    'finalize:verified_count_total',
+    'finalize:polar_case',
+    'finalize:currency_to_number',
     'vote:majority_consensus',
 )
 FINANCE_DOMAIN_RULES: tuple[str, ...] = (
@@ -133,7 +140,7 @@ def _parse_cn_numeral_date(value: str) -> str | None:
         return None
 
 
-_VERBATIM_DATE_RE = re.compile(
+_VERBATIM_RE = re.compile(
     r'原文|原样|原始格式|保持原格式|保持原文|as\s+shown|as\s+written|verbatim|exact\s+format',
     re.I,
 )
@@ -143,7 +150,7 @@ def dates_with_audit(q: str, table: list[list[str]]) -> tuple[list[list[str]], l
     """Normalize Chinese-numeral calendar dates and apply midnight timestamps for period-end fields."""
     if not table or not table[0]:
         return table, [], []
-    if _VERBATIM_DATE_RE.search(q or ''):
+    if _VERBATIM_RE.search(q or ''):
         return table, [], ['dates:verbatim_format_preserved']
     result = [row.copy() for row in table]
     reasons: list[str] = []
@@ -290,6 +297,93 @@ def projection_with_audit(
 
 def projection(q: str, table: list[list[str]]) -> list[list[str]]:
     return projection_with_audit(q, table)[0]
+
+
+_TOTAL_LABEL = re.compile(r'合计|总计|(?:grand\s+)?total', re.I)
+# One base currency throughout. No scale conversion, floating point, or locale guessing.
+_MONEY_CELL = re.compile(
+    r'(-?(?:0|[1-9][0-9]*|[1-9][0-9]{0,2}(?:,[0-9]{3})+)(?:\.[0-9]+)?)\s*'
+    r'(元|人民币|美元|欧元|英镑|CNY|RMB|USD|EUR|GBP)'
+)
+
+
+def _verified_count_total(q: str, headers: list[str], rows: list[list[str]],
+                          contract: OutputContract) -> list[list[str]] | None:
+    """Project an existing total only if one detail dimension corroborates it exactly."""
+    counts = [i for i, name in enumerate(headers) if not re.search(r'[%％]', name) and re.search(
+        r'(?:记录|数据行)(?:总数|数|数量)$|^(?:行数|总数|数量|(?:total)?(?:records?|rows?)?(?:count|cnt)|n)$',
+        token(name))]
+    if len(counts) != 1 or protected_column_indices(q, headers, contract) - set(counts):
+        return None
+    metric = counts[0]
+    markers = [(r, i) for r, row in enumerate(rows) for i, v in enumerate(row)
+               if _TOTAL_LABEL.fullmatch(v.strip())]
+    if len(markers) != 1:
+        return None
+    total, group = markers[0]
+    labels = [row[group].strip().casefold() for r, row in enumerate(rows) if r != total]
+    if (len(set(labels)) != len(labels) or not all(labels)
+            or any(re.search(r'合计|小计|总计|(?:sub\s*)?total\b', label) for label in labels)):
+        return None
+    for i, name in enumerate(headers):
+        if i in (metric, group):
+            continue
+        values = {row[i].strip() for row in rows}
+        if (len(values) != 1 or not re.search(r'[^\W\d_]', rows[0][i])
+                or column_semantic_role(name) in {'count', 'date', 'record_id', 'entity_id', 'code'}):
+            return None
+    # Bound integer parsing even on untrusted model output (up to DECIMAL(38,0)).
+    values = [r[metric].strip() for r in rows]
+    if not all(re.fullmatch(r'0|[1-9][0-9]{0,37}', v) for v in values):
+        return None
+    if sum(int(v) for i, v in enumerate(values) if i != total) != int(values[total]):
+        return None
+    return [[headers[metric]], [values[total]]]
+
+
+def finalize_with_audit(
+    q: str, table: list[list[str]], contract: OutputContract | None = None,
+) -> tuple[list[list[str]], list[str], list[str]]:
+    """Optional last step after projection. Never synthesize rows or fill missing values."""
+    if len(table) < 2 or not table[0] or any(len(row) != len(table[0]) for row in table):
+        return table, [], []
+    if _VERBATIM_RE.search(q) or re.search(
+        r'保留|格式|照抄|原封不动|大小写|\b(?:format\w*|preserve|unchanged|exactly|'
+        r'as\s+(?:is|displayed|printed|(?:they\s+)?appear))\b',
+        q, re.I,
+    ):
+        return table, [], ['finalize:explicit_format_preserved']
+
+    headers, rows = table[0], table[1:]
+    if len(headers) > 1:
+        c = contract or extract_minimal_contract(q)
+        if len(rows) >= 3 and requests_record_total(q, c):
+            result = _verified_count_total(q, headers, rows, c)
+            if result is not None:
+                return result, ['finalize:verified_count_total'], []
+            return table, [], ['finalize:unverified_total_preserved']
+        return table, [], []
+
+    if len(rows) == 1 and rows[0][0].lower() in {'yes', 'no'} and requests_polar_answer(q, headers[0]):
+        canonical = rows[0][0].capitalize()
+        if canonical != rows[0][0]:
+            return [headers.copy(), [canonical]], ['finalize:polar_case'], []
+
+    if requests_numeric_amount(q, headers[0]) and any(_MONEY_CELL.fullmatch(r[0].strip()) for r in rows):
+        unit = None
+        result = [headers.copy()]
+        for (value,) in rows:
+            if not value.strip():
+                result.append([value])
+                continue
+            m = _MONEY_CELL.fullmatch(value.strip())
+            if not m or (unit is not None and unit != m[2]):
+                return table, [], ['finalize:ambiguous_amount_preserved']
+            unit = m[2]
+            result.append([m[1].replace(',', '')])
+        if unit is not None:
+            return result, ['finalize:currency_to_number'], []
+    return table, [], []
 
 
 def security_map(context: Path) -> dict[str, str]:
@@ -633,6 +727,8 @@ def generate(
                     new_t, reasons, unknowns = evidence_with_audit(q, table, folder / 'context', contract=contract)
                 elif stage_name == 'projection':
                     new_t, reasons, unknowns = projection_with_audit(q, table, contract=contract)
+                elif stage_name == 'finalize':
+                    new_t, reasons, unknowns = finalize_with_audit(q, table, contract=contract)
                 else:
                     continue
                 if table != new_t:
@@ -706,7 +802,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('dest', type=Path)
     parser.add_argument('runs', nargs='+', type=Path)
-    parser.add_argument('--stages', nargs='*', choices=STAGES, default=list(STAGES))
+    parser.add_argument('--stages', nargs='*', choices=STAGES, default=list(DEFAULT_STAGES))
     parser.add_argument('--minimum', type=int, default=3)
     args = parser.parse_args()
     generate(args.runs, args.dest, args.stages, args.minimum)

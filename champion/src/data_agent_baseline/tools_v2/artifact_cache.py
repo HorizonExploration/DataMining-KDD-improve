@@ -41,6 +41,10 @@ def document_identity(doc: Path, knowledge: Path | None, model, transform_model,
             package / 'tools_v2/general_tools.py', package / 'tools_v2/model_http.py',
             champion / 'uv.lock']
 
+    from tools_v2.quality_config import resolve_data_quality
+    fidelity = resolve_data_quality()['column_fidelity']
+    code.extend([package / 'data_quality/columns.py', package / 'tools_v2/quality_config.py'])
+
     def model_identity(item):
         return {
             'name': str(getattr(item, 'model_name', type(item).__name__)),
@@ -51,7 +55,7 @@ def document_identity(doc: Path, knowledge: Path | None, model, transform_model,
 
     label = os.environ.get('MODEL_VERSION_LABEL') or 'unversioned@' + datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
     return {
-        'schema': 1, 'doc_name': doc.name, 'doc_sha256': file_digest(doc),
+        'schema': 2, 'column_fidelity': fidelity, 'doc_name': doc.name, 'doc_sha256': file_digest(doc),
         'knowledge_sha256': file_digest(knowledge) if knowledge and knowledge.is_file() else None,
         'extract_model': model_identity(model),
         'transform_model': model_identity(transform_model or model),

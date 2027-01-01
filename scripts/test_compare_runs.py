@@ -143,6 +143,7 @@ class CompareRunsTests(unittest.TestCase):
             drop_cfg_key: str | None = None,
             eval_hashes: dict | None = None,
             break_artifact: bool = False,
+            data_quality: dict | None = None,
         ):
             tids = list(task_ids or public_ids)
             crs = [{'task_id': tid, 'score': 1.0, 'pred_csv': str(rdir / 'predictions' / tid / 'prediction.csv')} for tid in tids]
@@ -174,6 +175,7 @@ class CompareRunsTests(unittest.TestCase):
                         'KDD_SOLVER_REQUEST_LIMIT': '80',
                         'KDD_MAX_STAGE_REQUESTS': '0',
                     }
+                    cfg.update(data_quality or {})
                     if drop_cfg_key:
                         cfg.pop(drop_cfg_key, None)
                     ident = {
@@ -221,6 +223,19 @@ class CompareRunsTests(unittest.TestCase):
 
             if with_reuse:
                 (rdir / 'resume.json').write_text(json.dumps({'reused_tasks': [tids[0]], 'metric_scope': 'resumed_predictions_plus_new_tasks'}), encoding='utf-8')
+
+        p20_base = self.root / 'p20_off'
+        p20_test = self.root / 'p20_test'
+        _make_full60(p20_base, data_quality={'KDD_COLUMN_FIDELITY': 'off', 'KDD_SOURCE_RECOVERY': 'off'})
+        _make_full60(p20_test, data_quality={'KDD_COLUMN_FIDELITY': 'apply', 'KDD_SOURCE_RECOVERY': 'audit'})
+        p20 = compare_runs(p20_base, p20_test, self.root / 'out_p20')['comparability']
+        self.assertTrue(p20['formal_comparable'])
+        self.assertEqual(set(p20['known_experiment_variables']), {'KDD_COLUMN_FIDELITY', 'KDD_SOURCE_RECOVERY'})
+        invalid = self.root / 'p20_invalid'
+        _make_full60(invalid, data_quality={'KDD_COLUMN_FIDELITY': 'unknown', 'KDD_SOURCE_RECOVERY': 'audit'})
+        rejected = compare_runs(p20_base, invalid, self.root / 'out_invalid')['comparability']
+        self.assertFalse(rejected['formal_comparable'])
+        self.assertIn('cand_invalid_data_quality_settings', rejected['non_comparable_reasons'])
 
         b0 = self.root / 'r5_b0'
         b5 = self.root / 'r5_b5'

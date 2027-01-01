@@ -1,63 +1,48 @@
-# 系统结构与改进范围
+# DataAgent alpha · 控制流与贡献边界
 
-```mermaid
-flowchart TD
-    A[公开60题 task.json + context] --> B[Agent 主循环]
-    B --> C{是否有视频}
-    C -->|是| D[ecnu-max + CPU语音转写 + 关键帧]
-    C -->|否| E[ecnu-plus]
-    D --> F[相关性判断与文档结构化]
-    E --> F
-    F --> G[数据探索 / DuckDB / solver.py]
-    G --> H[prediction.csv + 完成凭据]
-    H --> J[可选实时原始分 / 退出后原始双评分]
-    H --> I[可选离线 Refine：日期、源表核对、投影]
-    I --> K[派生预测与双评分]
-```
+![DataAgent alpha 的求解控制流](figures/alpha-cfg.svg)
 
-## 核心入口
+图按模块主要贡献者着色，菱形表示实际分支。本人指求解控制与多候选整合负责人。原生模块保留上游归属，图中颜色不表示整个文件只有一位作者。多 Agent 交叉审查用于开发和验收，不会在每道题中再启动一组研发代理。
 
-| 文件 | 职责 |
-|---|---|
-| `champion/src/data_agent_baseline/zz_agent_v2.py` | 批量任务、单循环控制、阶段计时与统一提交出口 `commit_task_prediction` |
-| `tools_v2/solver_progress.py` | `lite` 轨迹校准收敛控制（静态 `tools` 定义、执行前原子探查闸门、1 次 schema 恢复与有界早停） |
-| `tools_v2/general_tools.py` | 模型配置、按视频输入路由、客户端构造 |
-| `tools_v2/model_http.py` | 异步限流、429 与瞬态传输异常指数退避、阶段请求预算、脱敏请求用量 |
-| `tools_v2/speed_runtime.py` | 同步/异步共享预算、冷却恢复、后台视频单路执行 |
-| `tools_v2/artifact_cache.py` | 文档缓存指纹、完整性检查与原子写入 |
-| `tools_v2/runtime_config.py` / `quality_config.py` | `p14-v1` 分别解析执行保护、提示版本和 JOIN 诊断，三者纳入运行身份 |
-| `agents_v2/solver_agent.py` / `tools_v2/explore_tool.py` | `KDD_SOLVER_PROMPT` 选择提示，`KDD_JOIN_DIAGNOSTICS` 控制附加统计，均不依赖收敛控制器 |
-| `tools_v2/run_state.py` | 源码、输入、模型、质量配置、双评分器指纹、`lite` 轻量结构校验 `validate_prediction_structural` 与完成凭据 |
-| `doc_tools/doc_prepare.py` | 文档抽取、缓存使用和结构化表生成 |
-| `video/frame_html_tool.py` | 视频截图转版面文本，继承任务模型与线程上下文 |
-| `scripts/run_tasks.sh` / `live_progress.py` / `check_model.py` | 实验入口、独立看板、双路预检；`--live-score` 预览原始分，`--refine` 仅用于全量退出后对照 |
-| `scripts/refine_predictions.py` / `source_checks.py` / `output_contract.py` | 确定性单源处理：日期 → 来源证据 → 投影。只读任务上下文，不使用模型或评分反馈 |
-| `scripts/evaluate_run.py` / `compare_runs.py` / `benchmark_replay.py` | 退出后固定快照双评分；`compare_runs.py` 比较原始结果，`benchmark_replay.py` 按独立目录输出同源消融 |
-| `scripts/diagnose_doc_extraction.py` / `check_responses.py` | 只读上游文档抽取诊断（跳过/稀疏/失败/已证漏段/来源不足）与历史日志路由异常巡检 |
+## 三方分别完成了什么
 
-表中 `tools_v2/`、`doc_tools/`、`video/` 相对 `champion/src/data_agent_baseline/`，`scripts/` 相对仓库根目录。
+| 主要归属 | 可追踪的实现 | 实际作用 |
+|---|---|---|
+| 冠军方案 | [任务主循环](../champion/src/data_agent_baseline/zz_agent_v2.py)、[Solver](../champion/src/data_agent_baseline/agents_v2/solver_agent.py)、[工具](../champion/src/data_agent_baseline/tools_v2/) | 处理多模态资料，注册数据源，探查、生成并执行逐题查询程序 |
+| 上游评测 | [课程列匹配](../champion/src/data_agent_baseline/run_compare_to_gt.py)、[官方整表](../DataSpace/evaluation/evaluate.py) | 分别衡量列匹配和整表通过。项目保留两个评分器 |
+| 队友 | [启动与运行管理](../scripts/run_tasks.sh)、[进度](../scripts/live_progress.py)、[数据源核验](../scripts/source_checks.py)、[Refine](../scripts/refine_predictions.py) | ECNU 路由、实运行管理、日期与证据修正、字段投影、整表投票和视频证据回退。原版以提交 010e67e 为准 |
+| 本人 | [收敛控制](../champion/src/data_agent_baseline/tools_v2/solver_progress.py)、[输出字段约束](../scripts/output_contract.py)、[预处理保真](../champion/src/data_agent_baseline/data_quality/) | 控制重复探查、预算和执行反馈，扩展日期与投影保护，独立检验列格式推断与原文恢复。最后两项默认关闭 |
+| 本人 | [候选表示和距离](../scripts/selection/consensus.py)、[提前停止](../scripts/selection/stream.py)、[阶段调度](../scripts/selection/online.py) | 按行、列签名判断一致性，只为未决题申请第三份，冻结完整候选和选择依据 |
+| 共同 | [统一入口](../scripts/data_agent.py)、[凭据](../champion/src/data_agent_baseline/tools_v2/run_state.py)、[双评分封装](../scripts/evaluate_run.py) | 将单轮求解、精修与选择串起来，记录输入、执行程序和输出来源 |
 
-## 在线与离线边界
+## 一题的控制流
 
-- B0 与 Lite 共享任务循环。Lite 按模型轮计算停滞，工具定义保持静态。`run_solver` 清理上一次候选，Lite 将成功执行的脚本和 CSV 哈希绑定到提交检查。视频直接写表单独标注，结构通过不代表业务正确。
-- `scripts/output_contract.py` 仅供离线 Refine 识别目标列与保护列。它与规则脚本进入派生身份，改动不改变在线源码指纹。原始结果与精修结果分别保存，均不将评分反馈给 Agent。
-- 文档抽取在 `doc_tools/fanout_struct.py` 保护原始日期、缺失标记和金额单位，转换失败保留原值并避免错误复用。`scripts/diagnose_doc_extraction.py` 只读诊断，不能据此修改预测。
-- 研发状态见[任务清单](../intro-plan/optimize-plan/optimization_backlog.csv)，验收见[实验协议](optimization/S4_EXPERIMENT_PROTOCOL.md)。
+1. **选择运行方式。** 预览只输出配置。在线阶段固定输入、源码和预算，预检通过后启动单轮求解。离线回放只读取三份已退出归档，不运行其中的 Solver。两条路径共用同一份精修与选答逻辑。
+2. **形成候选。** 按题路由，无视频使用 ecnu-plus，视频使用 ecnu-max。冠军流程处理文档、视频和结构化资料。Solver 在 DuckDB 中探查数据，通过受限工具修改并运行 solver.py。Lite 在循环中跟踪探查与执行进度。可恢复错误在预算内反馈。不可恢复的阶段失败不缩小评分分母。
+3. **核验与精修。** 检查运行身份、预测与完成凭据。按 dates → evidence → projection 精修单份表。中文数字日期、原样保留与辅助列保护属于同一阶段内的增强。图中分色是为了交代来源，没有第二套 Refine。额外 finalize 仅作独立消融。
+4. **追加或停止。** 第一份保留为单源基线，第二份返回后比较联合签名。相同则选择第一份。不同才取第三份，按总距离选择中心表。候选不齐时停止验收。不把缺失当成一致。
+5. **输出与验收。** 同一份已校验字节供计算签名和写出结果。最终保留原始 CSV 的前导零、重复行和行列顺序。单源、简单投票与联合分支同时冻结，默认输出为 joint。评分器才读取参考答案。历史投票加视频的强基线在独立归因实验中计算，不混入默认选答。
 
-## 本项目新增与适配
+## 核心算法与边界
 
-上游已有 Agent、数据处理和多模态流程。本项目新增文档缓存、共享请求预算、完成凭据与实验管理模块，并适配 ECNU API。相关性投票、分区抽取和求解循环仍来自参考系统，不能将整个参考实现当作本项目从零开发。
+行签名是整行元组的多重集，保留字段配对和出现次数。列签名先对每列求值多重集，再对这些列求多重集。签名只用于比较。可无歧义解释的数字按十进制规范化，空表保留表头，非空表签名不验证列名语义，行顺序也不参与距离。
 
-模型路由读取任务上下文中的编号，再检查输入目录是否存在视频；编号仅用于定位输入，不包含逐题答案或硬编码模型清单。线程通过 contextvars 继承模型路由，截图识别也读取同一任务配置。
+两个多重集的距离为 **1 − 交集计数 / 并集计数**，交并分别取逐值最小、最大次数。行距离与列距离等权相加，再按到其余候选的距离和取最小者。同分取更早生成的完整表。
 
-进程内所有模型请求受共享预算限制；它不限制同一令牌在其他程序中的调用。HTTP 指标保存状态、模型名、耗时和用量，不保存鉴权头或完整请求体。历史未覆盖同步调用的指标不能与修复后的请求计数直接作总量比较。
+当两份签名相同时，它们之间距离为 0，到第三份的距离相同，记为 d。三份总距离分别为 d、d、2d。提前取首份保持联合选择，即便 d 为 0 也成立。这不保证多数答案正确，也不能证明排序、业务口径或标签含义正确。
 
-缓存仅复用完整成功的文档抽取，身份包括内容、知识背景、模型、思考配置、相关代码与依赖锁。失败分区、转换错误或校验失败的缓存会被拒绝；不缓存 gold 或任务预测。未声明模型版本时，缓存按日期隔离。
+## 用对照实验拆解贡献
 
-## 实验与评测边界
+| 固定预测来源 | 原始 | 队友原版 Refine | 增强后单源 |
+|---|---:|---:|---:|
+| P15 | 75.7608 / 35 | 83.7498 / 43 | 85.3610 / 46 |
+| P17 首轮 | 74.9887 / 37 | 85.0277 / 44 | 84.6665 / 47 |
+| P17 复验 | 71.5415 / 35 | 79.9083 / 41 | 79.5278 / 43 |
 
-`completion.json` 说明模型流程正常结束、CSV 可读且哈希匹配，不证明业务答案正确。模型/源码变化后保留旧输出需要显式审查并记录来源，不能绕过验证直接改指纹。
+每格为课程分与官方通过数。用同一批已验证输入分别执行原版与整合版单源逻辑，180 份结果中有 165 份字节相同。增强后的官方通过数依次净增 3、3、2，后两轮课程分下降。这是单源模块对照，不能由此推断 Lite 或模型推理带来的增益。
 
-课程评分按列匹配并按 `λ=0.1` 扣除多余预测列；官方评测按配置进行类型归一和完整行关系比较。两者应并列报告，不能互相替代。
+- 第 402 题体现中文日期规范化的修正价值。第 48 题原版精修通过，增强后退步，视频证据改选第三份才恢复通过。
+- 第 322 题单源增强修正后，联合选择又失去通过。相对增强单源，联合新增 33、329、378，失去 140、322。
+- 同样的 136 份候选，联合比简单投票高 0.0693 分、少通过 1 题。队友投票加视频核验为 87.1388 分、49 题通过。其提前停止与固定三份的输出在这批题上完全一致，此观察不外推到其他样本。
 
-公开结果是“33份历史plus + 27份max”的恢复性实验。未来若验证纯统一路由方案，应另建干净实验，固定输入、缓存策略、代码及模型配置，完整运行60题。
+[复核逐题数据](../results/alpha/offline60.csv) · [运行方式](TEAM_GUIDE.md) · [阶段去留](optimization/HISTORY.md)

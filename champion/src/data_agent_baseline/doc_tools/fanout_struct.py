@@ -1791,6 +1791,11 @@ def apply_column_normalize(
                     st["samples"].append(pair)
         stats[col] = st
 
+    from tools_v2.quality_config import resolve_data_quality
+    mode = resolve_data_quality()['column_fidelity']
+    if mode != 'off':
+        from data_quality.columns import verify_columns
+        return verify_columns(plan, rows, new_rows if stats else rows, schema_cols, stats, mode)
     if not stats:
         return rows, {}
     return new_rows, stats

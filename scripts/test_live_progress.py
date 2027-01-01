@@ -19,9 +19,10 @@ class RunCliAndLiveProgressTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
-    def _run_dry(self, args):
-        env = dict(os.environ)
-        env.pop('MODEL_API_KEY', None)
+    def _run_dry(self, args, **overrides):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('KDD_', 'MODEL_'))}
+        env.pop('MAX_PARALLEL', None)
+        env.update(overrides)
         env['KDD_ENV_FILE'] = str(ROOT / '.env.example')
         env['PYTHONDONTWRITEBYTECODE'] = '1'
         return subprocess.run(
@@ -31,6 +32,50 @@ class RunCliAndLiveProgressTests(unittest.TestCase):
             capture_output=True,
             text=True,
         )
+
+    def test_p15_defaults_and_explicit_overrides(self):
+        for preset in ([], ['--lite']):
+            result = self._run_dry([*preset, '--all', '--refine', '--dry-run'])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            config = json.loads(result.stdout)
+            for key, value in {
+                'preset': 'lite', 'model_routing': 'task', 'model': 'ecnu-plus',
+                'video_model': 'ecnu-max', 'solver_prompt': 'p14', 'join_diagnostics': False,
+                'solver_request_limit': 80, 'max_stage_requests': 5000, 'task_wall_seconds': '5400',
+                'task_parallel': 4, 'request_concurrency': 2, 'refine_case': 'single',
+                'with_finalize': False, 'solver_thinking': 'disabled', 'document_cache': 'readwrite',
+            }.items():
+                self.assertEqual(config[key], value, key)
+        result = self._run_dry(['--lite', '--all', '--dry-run'], KDD_MODEL_ROUTING='roles',
+                               KDD_MAX_STAGE_REQUESTS='0', KDD_SOLVER_PROMPT='champion', KDD_RUN_TIMEOUT='6h')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cfg = json.loads(result.stdout)
+        self.assertEqual(cfg['run_timeout'], '6h')
+        self.assertEqual((cfg['model_routing'], cfg['max_stage_requests'], cfg['solver_prompt']),
+                         ('roles', 0, 'champion'))
+
+    def test_full_refine_independent_of_solver_prompt(self):
+        for prompt in ('p14', 'p17'):
+            for extra, expected in [([], None), (['--refine'], 'single'),
+                                    (['--refine', '--with-finalize'], 'finalized')]:
+                with self.subTest(prompt=prompt, extra=extra):
+                    result = self._run_dry(['--lite', '--all', '--dry-run', *extra],
+                                           KDD_SOLVER_PROMPT=prompt)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    config = json.loads(result.stdout)
+                    self.assertEqual(config['solver_prompt'], prompt)
+                    self.assertEqual(config['run_timeout'], '24h')
+                    self.assertEqual(config['refine_case'], expected)
+                    self.assertEqual(config['with_finalize'], expected == 'finalized')
+                    self.assertEqual(config['refine'], bool(extra))
+                    self.assertIsNone(config['resume_from'])
+                    self.assertEqual(config['task_count'], 60)
+
+    def test_finalize_requires_full_refine(self):
+        for args in (['--all'], ['--refine', '--smoke6'], ['--refine', 'task_18']):
+            result = self._run_dry([*args, '--with-finalize', '--dry-run'])
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('--all', result.stderr)
 
     def test_removed_and_conflicting_presets(self):
         for flags in (['--b5'], ['--lite', '--b5'], ['--lite', '--b0'], ['--b0', '--lite']):
@@ -69,6 +114,7 @@ class RunCliAndLiveProgressTests(unittest.TestCase):
         self.assertEqual(p_b0['task_count'], 6)
         self.assertEqual(p_b0['quality_features'], [])
         self.assertEqual(p_b0['repair_limit'], 0)
+        self.assertEqual(p_b0['max_stage_requests'], 0)
         self.assertRegex(p_b0['run_id_preview'], r'^trial-1_\d{4}_\d{4}_\d+$')
 
         # 4. Invalid --name and --refine with --focus14 both fail cleanly with exit 2
